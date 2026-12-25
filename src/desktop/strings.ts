@@ -58,7 +58,7 @@ export const S = {
   folderFailedToPack: (name: string, reason: string) => `${name} wasn't downloaded. ${reason}`,
   folderTooLarge: (max: number) => `The folder is larger than ${mb(max)}, the most Cloud Files packs at once. Open it and download smaller folders.`,
   folderTooMany: (max: number) => `The folder has more than ${max.toLocaleString()} items, the most Cloud Files packs at once. Open it and download smaller folders.`,
-  /** What the zip lacks, or '' when it is complete. */
+  /** What the zip `name` lacks, or '' when it is complete. */
   folderLeftOut: (name: string, left: { refused: number; links: number; unreadable: number }) => {
     const parts = [
       left.refused && `${left.refused} that Hermes doesn't let anyone download (such as files with keys or passwords)`,
@@ -66,7 +66,7 @@ export const S = {
       left.unreadable && `${left.unreadable} that couldn't be read`
     ].filter(Boolean)
     const n = left.refused + left.links + left.unreadable
-    return n ? `${name}.zip is missing ${n === 1 ? '1 item' : `${n} items`}: ${parts.join(', ')}.` : ''
+    return n ? `${name} is missing ${n === 1 ? '1 item' : `${n} items`}: ${parts.join(', ')}.` : ''
   },
   maxPerFile: (bytes: number) => `Up to ${mb(bytes)} per file`,
   emptyFolder: 'This folder is empty — drop files here or use Upload',

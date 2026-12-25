@@ -64,7 +64,7 @@ var S = {
   folderFailedToPack: (name, reason2) => `${name} wasn't downloaded. ${reason2}`,
   folderTooLarge: (max) => `The folder is larger than ${mb(max)}, the most Cloud Files packs at once. Open it and download smaller folders.`,
   folderTooMany: (max) => `The folder has more than ${max.toLocaleString()} items, the most Cloud Files packs at once. Open it and download smaller folders.`,
-  /** What the zip lacks, or '' when it is complete. */
+  /** What the zip `name` lacks, or '' when it is complete. */
   folderLeftOut: (name, left) => {
     const parts = [
       left.refused && `${left.refused} that Hermes doesn't let anyone download (such as files with keys or passwords)`,
@@ -72,7 +72,7 @@ var S = {
       left.unreadable && `${left.unreadable} that couldn't be read`
     ].filter(Boolean);
     const n = left.refused + left.links + left.unreadable;
-    return n ? `${name}.zip is missing ${n === 1 ? "1 item" : `${n} items`}: ${parts.join(", ")}.` : "";
+    return n ? `${name} is missing ${n === 1 ? "1 item" : `${n} items`}: ${parts.join(", ")}.` : "";
   },
   maxPerFile: (bytes) => `Up to ${mb(bytes)} per file`,
   emptyFolder: "This folder is empty \u2014 drop files here or use Upload",
@@ -2232,7 +2232,7 @@ async function downloadFolder(entry, root, save) {
     clear();
   }
   if (cancelled) return discard(false);
-  const left = S.folderLeftOut(entry.name, archive.left_out);
+  const left = S.folderLeftOut(archive.name, archive.left_out);
   if (left) host5.notify({ kind: "warning", message: left });
   try {
     await save(archive.abs, archive.name);

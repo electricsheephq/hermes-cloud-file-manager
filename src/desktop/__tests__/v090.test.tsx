@@ -71,6 +71,13 @@ describe('Download a folder', () => {
       "docs.zip is missing 4 items: 2 that Hermes doesn't let anyone download (such as files with keys or passwords), 1 link, 1 that couldn't be read." })
   })
 
+  it('names the zip as it is saved, which differs from a folder with a leading dot', async () => {
+    page({ '/archive': () => ({ ...packed({ refused: 1, links: 0, unreadable: 0 }), name: 'config.zip' }) })
+    await select()
+    fireEvent.click(button()!); await flush()
+    expect(host.notify).toHaveBeenCalledWith({ kind: 'warning', message: expect.stringMatching(/^config\.zip is missing 1 item: /) })
+  })
+
   it.each([
     [{ code: 'archive_too_large', max_bytes: 1024 ** 3 }, S.folderTooLarge(1024 ** 3)],
     [{ code: 'archive_too_many', max_items: 20000 }, S.folderTooMany(20000)],

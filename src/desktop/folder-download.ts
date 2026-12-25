@@ -68,7 +68,7 @@ export async function downloadFolder(entry: Entry, root: Root, save: SaveFile): 
     clear()
   }
   if (cancelled) return discard(false) // packed before the cancel arrived
-  const left = S.folderLeftOut(entry.name, archive.left_out)
+  const left = S.folderLeftOut(archive.name, archive.left_out)
   if (left) host.notify({ kind: 'warning', message: left })
   try {
     await save(archive.abs, archive.name)
