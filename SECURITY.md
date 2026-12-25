@@ -50,7 +50,7 @@ Please include the plugin version, your Hermes and Hermes Desktop versions, how 
   alias a protected Hermes-home file.
 - A folder download packs one folder into a `.zip` in such a temporary folder, which only the gateway's user can read:
   - each file goes in only if Hermes itself would serve it as a single download, so files it refuses (credential files, a
-    database in use) stay out. Where the plugin can't ask Hermes for those rules, there is no folder download at all:
+    database in use) stay out. The places that hold keys and tokens are looked up once, when a download starts. Where the plugin can't ask Hermes for those rules, there is no folder download at all:
     on Windows gateways, on a Hermes without them, and with `plugins.isolation: host`;
   - links are never followed, not even inside the shown folders, and every folder and file is opened relative to the
     one above it, so a folder swapped for a link while packing leads nowhere;

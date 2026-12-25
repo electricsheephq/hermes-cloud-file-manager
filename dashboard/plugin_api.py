@@ -1167,6 +1167,8 @@ def _with_known_stores(files):
         names, found = dict(vars(files)), files._local_stores()
 
         def on_copy(function):
+            if function.__globals__ is not vars(files):  # wrapped elsewhere: the copy would not reach the real code
+                raise TypeError("not a function of this module")
             twin = FunctionType(function.__code__, names, function.__name__, function.__defaults__, function.__closure__)
             twin.__kwdefaults__ = function.__kwdefaults__
             return twin

@@ -2,7 +2,9 @@
 
 import os
 import stat
+import textwrap
 import time
+import types
 import zipfile
 from pathlib import Path
 
@@ -584,3 +586,42 @@ def test_a_hermes_built_differently_gets_the_full_check(api):
         @staticmethod
         def _fs_regular_file(path): return path
     assert api._with_known_stores(Files) is Files._fs_regular_file
+
+
+def stand_in(source):
+    module = types.ModuleType("stand_in")
+    exec(textwrap.dedent(source), vars(module))
+    return module
+
+
+def test_the_remembered_places_still_refuse(api):
+    """The same on every Hermes version: a stand-in module built like Hermes' own."""
+    files = stand_in("""
+        looked = []
+        def _local_stores(): looked.append(1); return {"/keys/id"}
+        def _is_local_sensitive_path(path, stores=None): return path in (stores if stores is not None else _local_stores())
+        def _fs_regular_file(path):
+            if _is_local_sensitive_path(path): raise PermissionError(path)
+            return path
+    """)
+    regular, before = api._with_known_stores(files), dict(vars(files))
+    assert [regular("/a"), regular("/b")] == ["/a", "/b"]
+    for _ in range(2):
+        with pytest.raises(PermissionError):
+            regular("/keys/id")
+    assert files.looked == [1] and regular is not files._fs_regular_file and dict(vars(files)) == before
+
+
+def test_a_function_wrapped_by_another_module_gets_the_full_check(api):
+    wrapper = stand_in("""
+        def wrap(function):
+            def inner(*args, **kwargs): return function(*args, **kwargs)
+            return inner
+    """)
+    files = stand_in("""
+        def _local_stores(): return set()
+        def _is_local_sensitive_path(path): return False
+        def _fs_regular_file(path): return path
+    """)
+    files._fs_regular_file = wrapper.wrap(files._fs_regular_file)
+    assert api._with_known_stores(files) is files._fs_regular_file
