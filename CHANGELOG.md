@@ -2,6 +2,16 @@
 
 All notable changes to this plugin are recorded here. Versions follow semantic versioning.
 
+## [0.9.1] - 2026-12-26
+
+The agent's gateway needs this version and one restart. In the Desktop half only the version number changes.
+
+### Fixed
+- **Downloading a folder with thousands of files is fast again on a machine with many Hermes profiles.** Packing 20,000 small
+  files beside 24 profiles stopped at the four-minute limit; now it takes about eight seconds. The rules for what
+  stays out of the `.zip` are unchanged, but the places that hold keys and tokens are now looked up once, when a download
+  starts.
+
 ## [0.9.0] - 2026-12-25
 
 Both halves: the agent's gateway needs this version too, and one restart.

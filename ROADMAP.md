@@ -1,7 +1,7 @@
 # Roadmap
 
-Latest release: **v0.9.0** (2026-12-25). The Hermes plugin catalog follows each release a little later. Everything planned
-up to v0.9.0 has shipped; see [CHANGELOG.md](CHANGELOG.md).
+Latest release: **v0.9.1** (2026-12-26). The Hermes plugin catalog follows each release a little later. Everything planned
+up to v0.9.1 has shipped; see [CHANGELOG.md](CHANGELOG.md).
 
 **Status: frozen (2026-11-19).** No new features: only bug fixes, security fixes, Desktop CI, and work that keeps
 file access inside the agent's folders. This holds until the owner revises it.

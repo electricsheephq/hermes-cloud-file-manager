@@ -28,6 +28,7 @@ import sys
 import tempfile
 from threading import Event, Lock, Timer
 import time
+from types import FunctionType
 from typing import Annotated
 import unicodedata
 import zipfile
@@ -36,7 +37,7 @@ from fastapi import APIRouter, Query
 from pydantic import BaseModel, Field, StrictInt
 
 PLUGIN_NAME = "hermes-cloud-file-manager"
-VERSION = "0.9.0"
+VERSION = "0.9.1"
 
 router = APIRouter()
 
@@ -1158,11 +1159,31 @@ class ArchiveDiscard(BaseModel):
     saved: bool = False
 
 
+def _with_known_stores(files):
+    """Hermes' ``_fs_regular_file`` that looks up the protected places (keys, tokens, one set for each profile) once
+    instead of for every file. It is Hermes' own code, run on a copy of its module's names in which only that lookup
+    answers from memory; Hermes' module stays untouched. Where Hermes is built differently, its function as it is."""
+    try:
+        names, found = dict(vars(files)), files._local_stores()
+
+        def on_copy(function):
+            if function.__globals__ is not vars(files):  # wrapped elsewhere: the copy would not reach the real code
+                raise TypeError("not a function of this module")
+            twin = FunctionType(function.__code__, names, function.__name__, function.__defaults__, function.__closure__)
+            twin.__kwdefaults__ = function.__kwdefaults__
+            return twin
+        names["_local_stores"] = lambda: found
+        names["_is_local_sensitive_path"] = on_copy(files._is_local_sensitive_path)
+        return on_copy(files._fs_regular_file)
+    except (AttributeError, TypeError, ValueError):
+        return files._fs_regular_file
+
+
 def _host_download():
     """Hermes' own rules for downloading one file, as ``check(path)``: the file's stat when Hermes would serve it,
     None when it refuses (credential files and folders, a database in use, a path outside a hosted boundary).
-    ``check(path, again=True)`` repeats only what can change for the same file, a database coming into use: the full
-    check gets slow on a machine with many Hermes profiles.
+    ``check(path, again=True)`` repeats only what can change for the same file, a database coming into use. One check
+    function serves one request: it remembers the protected places it found (see _with_known_stores).
     None instead of a function when this Hermes or system can't answer: then folders have no download at all, never
     one with looser rules than a single file has."""
     if not ({os.open, os.mkdir} <= os.supports_dir_fd and os.scandir in os.supports_fd
@@ -1176,16 +1197,20 @@ def _host_download():
         pass
     try:
         from hermes_cli.web_routers import files
-        guard, regular, live = files._hosted_fs_read_guard, files._fs_regular_file, files._refuse_live_database
+        guard, _, live = files._hosted_fs_read_guard, files._fs_regular_file, files._refuse_live_database
     except (ImportError, AttributeError):
         return None
 
+    regular = None
+
     def check(path, again=False):
+        nonlocal regular
         try:
             if again:
                 live(path)
                 return True
             guard(path, None)
+            regular = regular or _with_known_stores(files)
             info = regular(path)[1]
             live(path)
             return info
