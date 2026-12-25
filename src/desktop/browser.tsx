@@ -330,6 +330,11 @@ export function useBrowser(roots: RootsResponse, mode: Mode) {
     saveFor: (entry: Entry) => {
       const now = shown?.entries.find(e => e.abs === entry.abs)
       return (now && !now.is_dir && !now.link_outside && shown?.save) || null
+    },
+    /** The same for a folder, when this agent can pack one. */
+    folderSaveFor: (entry: Entry) => {
+      const now = shown?.entries.find(e => e.abs === entry.abs)
+      return (roots.folder_download && now?.is_dir && !now.link_outside && shown?.save) || null
     }
   }
 }

@@ -33,13 +33,14 @@ Please include the plugin version, your Hermes and Hermes Desktop versions, how 
     written through.
 - Uploads and Drive imports never overwrite, rename or delete an existing file. Two reserved name patterns are
   the plugin's own temporary names: `.cfm-<32 lowercase hex>.part` (an upload or editor save in progress) and
-  `.cfm-<32 lowercase hex>.dir` (a Drive import in progress):
+  `.cfm-<32 lowercase hex>.dir` (a Drive import or a folder download in progress):
   - a file is never stored under either name, and Cloud Files never creates a folder with either name;
   - regular files with exactly the `.part` name that are older than 24 hours are removed from a folder when a new
-    upload or Drive import starts there (this cleanup runs at most once an hour per folder);
-  - a `.dir` folder is removed when its import finishes or fails. One left behind by a gateway crash or a failed
-    cleanup stays hidden until it is older than 24 hours; then the same cleanup removes it, with its contents. Only
-    real folders with exactly that name are removed, never a link or a file with that name.
+    upload or Drive import starts there, or a folder right inside it is downloaded (this cleanup runs at most once an
+    hour per folder);
+  - a `.dir` folder is removed when its import finishes or fails, or its folder download is over. One left behind by a
+    gateway crash or a failed cleanup stays hidden until it is older than 24 hours; then the same cleanup removes it,
+    with its contents. Only real folders with exactly that name are removed, never a link or a file with that name.
 - Uploads never overwrite. Only Save in the editor overwrites, only the file you opened, and only if it has not
   changed since you opened it. Editor reads and saves accept only regular `.md`, `.markdown` and `.txt` files up
   to 1 MiB. Read-only previews (`GET /file/preview`) accept regular image, PDF and code/data files by extension:
@@ -47,6 +48,18 @@ Please include the plugin version, your Hermes and Hermes Desktop versions, how 
   Previews have no list of sensitive file names: any previewable file in a shown folder can be read, which is the
   same access the agent itself has. Files with more than one hard link are refused by both: another name could
   alias a protected Hermes-home file.
+- A folder download packs one folder into a `.zip` in such a temporary folder, which only the gateway's user can read:
+  - each file goes in only if Hermes itself would serve it as a single download, so files it refuses (credential files, a
+    database in use) stay out. Where the plugin can't ask Hermes for those rules, there is no folder download at all:
+    on Windows gateways, on a Hermes without them, and with `plugins.isolation: host`;
+  - links are never followed, not even inside the shown folders, and every folder and file is opened relative to the
+    one above it, so a folder swapped for a link while packing leads nowhere;
+  - the Hermes home stays out, as everywhere else;
+  - like a single download, and unlike previews and the editor, it includes files with more than one hard link;
+  - nothing is written before the whole folder has been checked against the limits (1 GB, 20,000 items, free disk space).
+    The `.zip` is removed on failure or cancel, about two minutes after the save, and otherwise after 30 minutes. If that
+    fails (the gateway stopped, the parent folder was moved, the file system refused), it stays until the 24-hour
+    cleanup above runs in the folder it is in.
 - Accepted race: a writer outside this process (for example the agent) that changes the file between the save's
   current-content hash check and `os.replace` is overwritten. The window is the duration of one local write.
   Saves within this gateway run one at a time; that does not coordinate with external writers.
