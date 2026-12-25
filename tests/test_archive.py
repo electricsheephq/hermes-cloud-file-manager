@@ -4,6 +4,7 @@ import os
 import stat
 import time
 import zipfile
+from pathlib import Path
 
 import pytest
 
@@ -13,6 +14,15 @@ ID = "a" * 32
 OTHER = "b" * 32
 
 pytestmark = pytest.mark.skipif(os.open not in os.supports_dir_fd, reason="folder download needs descriptor walks")
+
+
+def hermes_rules():
+    """Hermes' module with its single-file download rules. Skips only on a Hermes that doesn't have them: there folder
+    download is off by design. On any other Hermes a missing folder download has to fail the test."""
+    files = pytest.importorskip("hermes_cli.web_routers.files")
+    if not hasattr(files, "_hosted_fs_read_guard"):
+        pytest.skip("this Hermes has no hosted download guard")
+    return files
 
 
 @pytest.fixture
@@ -54,7 +64,8 @@ def names(body):
 
 
 def temps(root):
-    return [p for p in root.rglob(".cfm-*")]
+    # os.walk skips a folder that the timer removes in the middle of the walk; rglob raises.
+    return [Path(base) / name for base, dirs, files in os.walk(root) for name in dirs + files if name.startswith(".cfm-")]
 
 
 def test_packs_files_subfolders_and_empty_folders(client, fs, allow):
@@ -442,7 +453,7 @@ def test_without_hermes_rules_there_is_no_folder_download(api, client, fs, monke
 
 def test_the_separate_plugin_process_has_no_folder_download(api, monkeypatch):
     isolation = pytest.importorskip("hermes_cli.plugin_isolation")
-    pytest.importorskip("hermes_cli.web_routers.files")
+    hermes_rules()
     assert api._host_download() is not None
     monkeypatch.setenv(isolation.HOST_PROCESS_ENV, "1")
     assert api._host_download() is None
@@ -450,7 +461,7 @@ def test_the_separate_plugin_process_has_no_folder_download(api, monkeypatch):
 
 def test_the_zip_holds_exactly_what_hermes_serves_one_by_one(api, client, fs, monkeypatch):
     """Against the installed Hermes: every file is asked for through its real download route as well."""
-    files = pytest.importorskip("hermes_cli.web_routers.files")
+    files = hermes_rules()
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
 
@@ -500,7 +511,7 @@ def test_a_save_that_gets_no_timer_keeps_the_first_one(api, client, fs, allow, m
 
 
 def test_the_second_check_still_refuses_a_database_in_use(api, fs, monkeypatch):
-    files = pytest.importorskip("hermes_cli.web_routers.files")
+    files = hermes_rules()
     tree(fs[0], {"b.db": b"b"})
     path = fs[0] / "b.db"
     assert api._host_download()(path, again=True)
@@ -512,7 +523,7 @@ def test_the_second_check_still_refuses_a_database_in_use(api, fs, monkeypatch):
 
 
 def test_a_hosted_boundary_keeps_files_out(api, client, fs, monkeypatch):
-    files = pytest.importorskip("hermes_cli.web_routers.files")
+    files = hermes_rules()
     root, _ = fs
     tree(root, {"docs/a.txt": b"a", "docs/b.txt": b"b"})
 
@@ -522,3 +533,11 @@ def test_a_hosted_boundary_keeps_files_out(api, client, fs, monkeypatch):
     monkeypatch.setattr(files, "_hosted_fs_read_guard", guard)
     body = pack(client)
     assert names(body) == ["docs/", "docs/a.txt"] and body["left_out"]["refused"] == 1
+
+
+def test_an_older_hermes_without_the_rules_has_no_folder_download(client, fs, monkeypatch):
+    files = pytest.importorskip("hermes_cli.web_routers.files")
+    monkeypatch.delattr(files, "_hosted_fs_read_guard", raising=False)
+    tree(fs[0], {"docs/a.txt": b"a"})
+    assert get(client, "roots")["folder_download"] is False
+    error(pack(client), "archive_unsupported")
