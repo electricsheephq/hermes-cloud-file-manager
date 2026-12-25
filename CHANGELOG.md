@@ -2,7 +2,7 @@
 
 All notable changes to this plugin are recorded here. Versions follow semantic versioning.
 
-## [0.9.0] - unreleased
+## [0.9.0] - 2026-12-25
 
 Both halves: the agent's gateway needs this version too, and one restart.
 
