@@ -26,16 +26,17 @@ import stat
 import subprocess
 import sys
 import tempfile
-from threading import Lock
+from threading import Event, Lock, Timer
 import time
 from typing import Annotated
 import unicodedata
+import zipfile
 
 from fastapi import APIRouter, Query
 from pydantic import BaseModel, Field, StrictInt
 
 PLUGIN_NAME = "hermes-cloud-file-manager"
-VERSION = "0.8.0"
+VERSION = "0.9.0"
 
 router = APIRouter()
 
@@ -86,6 +87,16 @@ _SWEEP_LOCK = Lock()
 _FINISHED: dict = {}
 _FINISHED_LOCK = Lock()
 _FINISH_LOCKS = {}  # upload_id -> [Lock, holders]: a retry racing its in-flight original waits, then replays
+ARCHIVE_MAX_BYTES = 1024 * 1024 * 1024
+ARCHIVE_MAX_ITEMS = 20000
+ARCHIVE_SPARE_BYTES = 256 * 1024 * 1024  # left free on the disk next to a finished archive
+ARCHIVE_SECONDS = 240.0
+ARCHIVE_KEEP_SECONDS = 1800  # an archive nobody fetched or discarded (the window closed) goes after this
+ARCHIVE_SAVED_SECONDS = 120  # a browser reports a save when the transfer starts, so the file stays a little longer
+_ARCHIVE_FLAGS = getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+_ARCHIVE_SLOT = Lock()  # one at a time per gateway: each may need ARCHIVE_MAX_BYTES of disk
+_ARCHIVES: dict = {}  # archive_id -> {"stop": Event, "temp": Path, "timer": Timer | None}
+_ARCHIVES_LOCK = Lock()
 _SAVE_LOCK = Lock()  # one save at a time per gateway: saves are rare and short, and no alias or new inode can slip past
 
 
@@ -753,7 +764,8 @@ def roots():
         result.append({"id": root.id, "label": root.label, "path": str(root.path), "notes": kept})
     supported = _supported(cfg)
     response = {"ok": True, "supported": supported, "reason": None if supported else "The terminal backend is not local.",
-            "roots": result, "max_file_bytes": _max_bytes(cfg), "chunk_bytes": CHUNK_BYTES, "highlights": ["docs", "uploads"]}
+            "roots": result, "max_file_bytes": _max_bytes(cfg), "chunk_bytes": CHUNK_BYTES, "highlights": ["docs", "uploads"],
+            "folder_download": _host_download() is not None}
     configured = _settings(cfg).get("roots")
     if isinstance(configured, list) and configured and not result:
         response.update(code="no_roots", reason="None of the folders in Cloud Files settings can be shown on this machine. "
@@ -1134,6 +1146,302 @@ def upload_abort(body: UploadTarget):
             _clear_list_cache()
         except FileNotFoundError:
             pass
+    return {"ok": True}
+
+
+class Archive(Target):
+    archive_id: str
+
+
+class ArchiveDiscard(BaseModel):
+    archive_id: str
+    saved: bool = False
+
+
+def _host_download():
+    """Hermes' own rules for downloading one file, as ``check(path)``: the file's stat when Hermes would serve it,
+    None when it refuses (credential files and folders, a database in use, a path outside a hosted boundary).
+    None instead of a function when this Hermes or system can't answer: then folders have no download at all, never
+    one with looser rules than a single file has."""
+    if not (os.open in os.supports_dir_fd and os.scandir in os.supports_fd
+            and hasattr(os, "O_NOFOLLOW") and hasattr(os, "O_DIRECTORY")):
+        return None
+    try:  # In Hermes' separate plugin process (plugins.isolation: host) the databases the gateway has open are unknown.
+        from hermes_cli.plugin_isolation import HOST_PROCESS_ENV
+        if os.environ.get(HOST_PROCESS_ENV) == "1":
+            return None
+    except ImportError:  # an older Hermes has no such process
+        pass
+    try:
+        from hermes_cli.web_routers import files
+        guard, regular, live = files._hosted_fs_read_guard, files._fs_regular_file, files._refuse_live_database
+    except (ImportError, AttributeError):
+        return None
+
+    def check(path):
+        try:
+            guard(path, None)
+            info = regular(path)[1]
+            live(path)
+            return info
+        except Exception:  # whatever Hermes raises, or a changed signature: not cleared, so not included
+            return None
+    return check
+
+
+def _open_folder(base, parts):
+    """A descriptor for the folder ``parts`` below ``base``, opened level by level without following a link, so a
+    folder swapped for a link meanwhile can't lead out."""
+    fd = os.dup(base)
+    try:
+        for part in parts:
+            deeper = os.open(part, os.O_RDONLY | os.O_DIRECTORY | _ARCHIVE_FLAGS, dir_fd=fd)
+            os.close(fd)
+            fd = deeper
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def _same(a, b):
+    return (a.st_dev, a.st_ino) == (b.st_dev, b.st_ino)
+
+
+def _archive_scan(root, folder, base, check, stop):
+    """What the archive will hold, decided before anything is written: ``(folders, files, left_out, total)``.
+    ``files`` maps a folder's parts to ``[(name, stat)]``; the write takes only those very files."""
+    folders, files, total, seen = [], {}, 0, 0
+    left_out = {"refused": 0, "links": 0, "unreadable": 0}
+    queue = deque([()])
+    while queue:
+        stop()
+        parts = queue.popleft()
+        here = folder.joinpath(*parts)
+        try:
+            _resolve(root, _rel(root, here), for_write=False)  # the same guards as opening it in the list
+            fd = _open_folder(base, parts)
+        except GuardError:
+            left_out["refused"] += 1
+            continue
+        except OSError:
+            left_out["unreadable"] += 1
+            continue
+        try:
+            if not _same(os.fstat(fd), os.stat(here)):  # the guards saw another folder than the open one
+                raise FileNotFoundError(errno.ENOENT, "The folder changed.")
+            with os.scandir(fd) as scan:
+                folders.append(parts)
+                for item in scan:
+                    stop()
+                    name = item.name
+                    if TEMP_RE.fullmatch(name.lower()) or DRIVE_TEMP_RE.fullmatch(name):
+                        continue
+                    seen += 1
+                    if seen > ARCHIVE_MAX_ITEMS:
+                        raise GuardError("archive_too_many", "The folder has too many items to download at once.",
+                                         max_items=ARCHIVE_MAX_ITEMS)
+                    # A backslash or control character in a name can point elsewhere when the zip is unpacked on Windows.
+                    if not _encodable(name) or "\\" in name or any(ord(c) < 32 or ord(c) == 127 for c in name):
+                        left_out["unreadable"] += 1
+                        continue
+                    try:
+                        info = item.stat(follow_symlinks=False)
+                    except OSError:
+                        left_out["unreadable"] += 1
+                        continue
+                    if stat.S_ISLNK(info.st_mode):
+                        left_out["links"] += 1
+                    elif stat.S_ISDIR(info.st_mode):
+                        queue.append((*parts, name))
+                    elif not stat.S_ISREG(info.st_mode):
+                        left_out["unreadable"] += 1
+                    elif (cleared := check(here / name)) is None:
+                        left_out["refused"] += 1
+                    elif not _same(cleared, info):
+                        left_out["unreadable"] += 1
+                    else:
+                        files.setdefault(parts, []).append((name, info))
+                        total += info.st_size
+                        if total > ARCHIVE_MAX_BYTES:
+                            _archive_too_large()
+        except OSError:
+            left_out["unreadable"] += 1
+        finally:
+            os.close(fd)
+    return folders, files, left_out, total
+
+
+def _archive_too_large():
+    raise GuardError("archive_too_large", "The folder is too large to download at once.", max_bytes=ARCHIVE_MAX_BYTES)
+
+
+def _archive_info(name, info=None):
+    try:
+        when = time.localtime(info.st_mtime if info else time.time())[:6]
+    except (OverflowError, ValueError, OSError):  # a nonsense date on the file
+        when = (1980, 1, 1, 0, 0, 0)
+    entry = zipfile.ZipInfo(name, min(max(when, (1980, 1, 1, 0, 0, 0)), (2107, 12, 31, 23, 59, 58)))
+    if info is None:
+        entry.external_attr = (stat.S_IFDIR | 0o755) << 16 | 0x10
+    else:
+        entry.compress_type = zipfile.ZIP_DEFLATED
+        entry.external_attr = (stat.S_IFREG | info.st_mode & 0o755) << 16
+    return entry
+
+
+def _archive_write(out, folder, base, plan, check, stop):
+    folders, files, left_out, _ = plan
+    count = written = 0
+    with zipfile.ZipFile(out, "w") as archive:
+        for parts in folders:
+            prefix = "/".join((folder.name, *parts)) + "/"
+            archive.writestr(_archive_info(prefix), b"")
+            if parts not in files:
+                continue
+            try:
+                fd = _open_folder(base, parts)
+            except OSError:
+                left_out["unreadable"] += len(files[parts])
+                continue
+            try:
+                for name, planned in files[parts]:
+                    stop()
+                    # Asked again right before the read: a database may have come into use since the scan.
+                    if check(folder.joinpath(*parts, name)) is None:
+                        left_out["refused"] += 1
+                        continue
+                    try:
+                        source = os.open(name, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | _ARCHIVE_FLAGS, dir_fd=fd)
+                    except OSError:
+                        left_out["unreadable"] += 1
+                        continue
+                    try:
+                        info = os.fstat(source)
+                        if not stat.S_ISREG(info.st_mode) or not _same(info, planned):
+                            left_out["unreadable"] += 1
+                            continue
+                        with archive.open(_archive_info(prefix + name, info), "w") as member:
+                            remaining = info.st_size
+                            while remaining and (chunk := os.read(source, min(remaining, 1024 * 1024))):
+                                stop()
+                                remaining -= len(chunk)
+                                written += len(chunk)
+                                if written > ARCHIVE_MAX_BYTES:  # files grew since the scan
+                                    _archive_too_large()
+                                member.write(chunk)
+                        count += 1
+                    finally:
+                        os.close(source)
+            finally:
+                os.close(fd)
+    return count
+
+
+def _archive_drop(archive_id):
+    with _ARCHIVES_LOCK:
+        job = _ARCHIVES.pop(archive_id, None)
+    if job is None:
+        return
+    if job["timer"] is not None:
+        job["timer"].cancel()
+    try:
+        os.unlink(job["temp"])
+    except OSError:  # already gone; anything else is left to the sweep of stale temporary files
+        pass
+
+
+def _archive_later(archive_id, seconds):
+    with _ARCHIVES_LOCK:
+        job = _ARCHIVES.get(archive_id)
+        if job is None:
+            return
+        if job["timer"] is not None:
+            job["timer"].cancel()
+        job["timer"] = Timer(seconds, _archive_drop, [archive_id])
+        job["timer"].daemon = True
+        job["timer"].start()
+
+
+@router.post("/archive")
+@_protocol
+def archive_folder(body: Archive):
+    """Pack one folder into a temporary zip beside it and answer its path, for Desktop's own file download. Nothing
+    is written until the whole folder has been checked, and the zip goes away on failure, on /archive/discard or by timer."""
+    if not UPLOAD_RE.fullmatch(body.archive_id):
+        raise GuardError("bad_archive_id", "The download identifier is invalid.")
+    root, _ = _request_root(body.root, body.root_path)
+    check = _host_download()
+    if check is None:
+        raise GuardError("archive_unsupported", "This agent can't download folders.")
+    folder = _resolve(root, body.path, for_write=True)  # for_write: a folder that is itself a link is refused
+    if folder == root.path or "\\" in folder.name:
+        raise GuardError("bad_path", "Select one folder inside the shown folder.")
+    if not folder.is_dir():
+        raise GuardError("not_a_dir", "The selected path is not a directory.")
+    _resolve(root, _rel(root, folder.parent), for_write=False)
+    if not _ARCHIVE_SLOT.acquire(blocking=False):
+        raise GuardError("archive_busy", "Another folder is being packed. Try again in a moment.")
+    base, stopped, done = None, Event(), False
+    deadline = time.monotonic() + ARCHIVE_SECONDS
+    temp = folder.parent / f".cfm-{body.archive_id}.part"
+
+    def stop():
+        if stopped.is_set():
+            raise GuardError("archive_cancelled", "The download was cancelled.")
+        if time.monotonic() > deadline:
+            raise GuardError("archive_timeout", "Packing the folder took too long.")
+
+    with _ARCHIVES_LOCK:
+        known = body.archive_id in _ARCHIVES
+        if not known:
+            _ARCHIVES[body.archive_id] = {"stop": stopped, "temp": temp, "timer": None}
+    if known:  # before the try: its cleanup would remove the earlier archive
+        _ARCHIVE_SLOT.release()
+        raise GuardError("bad_archive_id", "The download identifier is already in use.")
+    try:
+        base = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | _ARCHIVE_FLAGS)
+        # The path was checked before it was opened: check it again and make sure both mean the same folder.
+        if not _same(os.fstat(base), os.stat(_resolve(root, body.path, for_write=True))):
+            raise GuardError("changed", "The folder changed while opening.")
+        plan = _archive_scan(root, folder, base, check, stop)
+        if not plan[1] and any(plan[2].values()):
+            raise GuardError("archive_empty", "Nothing in this folder can be downloaded.", left_out=plan[2])
+        if shutil.disk_usage(folder.parent).free < plan[3] + ARCHIVE_SPARE_BYTES:
+            raise GuardError(*_NO_SPACE)
+        _sweep(folder.parent)
+        out = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _ARCHIVE_FLAGS, 0o600)
+        with os.fdopen(out, "wb") as handle:
+            count = _archive_write(handle, folder, base, plan, check, stop)
+        stop()
+        size = os.lstat(temp).st_size
+        done = not stopped.is_set()
+    finally:
+        if base is not None:
+            os.close(base)
+        if done:
+            _archive_later(body.archive_id, ARCHIVE_KEEP_SECONDS)
+        else:
+            _archive_drop(body.archive_id)
+        _ARCHIVE_SLOT.release()
+    return {"ok": True, "archive_id": body.archive_id, "abs": str(temp), "name": f"{folder.name}.zip", "size": size,
+            "files": count, "left_out": plan[2]}
+
+
+@router.post("/archive/discard")
+@_protocol
+def archive_discard(body: ArchiveDiscard):
+    """Stop packing, or remove a finished archive. Only an id this gateway made is known, never a path."""
+    with _ARCHIVES_LOCK:
+        job = _ARCHIVES.get(body.archive_id)
+        packing = job is not None and job["timer"] is None
+        if job is not None and not body.saved:
+            job["stop"].set()
+    if job is not None and not packing:  # while packing, the request itself cleans up
+        if body.saved:
+            _archive_later(body.archive_id, ARCHIVE_SAVED_SECONDS)
+        else:
+            _archive_drop(body.archive_id)
     return {"ok": True}
 
 

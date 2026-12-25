@@ -1,0 +1,365 @@
+"""Folder download: what goes into the zip, what stays out, and that no temporary file is left behind."""
+
+import os
+import stat
+import time
+import zipfile
+
+import pytest
+
+from conftest import error, get, post
+
+ID = "a" * 32
+OTHER = "b" * 32
+
+pytestmark = pytest.mark.skipif(os.open not in os.supports_dir_fd, reason="folder download needs descriptor walks")
+
+
+@pytest.fixture
+def allow(api, monkeypatch):
+    """Hermes' own download rules, replaced: regular files pass unless their name is in ``refused``."""
+    refused = set()
+
+    def check(path):
+        info = os.stat(path)
+        return None if path.name in refused or not stat.S_ISREG(info.st_mode) else info
+    monkeypatch.setattr(api, "_host_download", lambda: check)
+    return refused
+
+
+@pytest.fixture(autouse=True)
+def no_timers_left(api):
+    yield
+    for archive_id in list(api._ARCHIVES):
+        api._archive_drop(archive_id)
+    assert api._ARCHIVE_SLOT.acquire(blocking=False), "the slot must be free after every request"
+    api._ARCHIVE_SLOT.release()
+
+
+def tree(root, spec):
+    for rel, content in spec.items():
+        path = root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.mkdir() if content is None else path.write_bytes(content)
+
+
+def pack(client, path="docs", archive_id=ID, **extra):
+    return post(client, "archive", root="r0", path=path, archive_id=archive_id, **extra)
+
+
+def names(body):
+    with zipfile.ZipFile(body["abs"]) as archive:
+        assert archive.testzip() is None
+        return sorted(archive.namelist())
+
+
+def temps(root):
+    return [p for p in root.rglob(".cfm-*")]
+
+
+def test_packs_files_subfolders_and_empty_folders(client, fs, allow):
+    root, _ = fs
+    tree(root, {"docs/a.txt": b"alpha", "docs/sub/b.bin": bytes(range(256)) * 9000, "docs/empty": None, "other.txt": b"no"})
+    os.utime(root / "docs/a.txt", (1_700_000_000, 1_700_000_000))
+    body = pack(client)
+    assert body["ok"] and body["name"] == "docs.zip" and body["files"] == 2
+    assert body["left_out"] == {"refused": 0, "links": 0, "unreadable": 0}
+    assert names(body) == ["docs/", "docs/a.txt", "docs/empty/", "docs/sub/", "docs/sub/b.bin"]
+    with zipfile.ZipFile(body["abs"]) as archive:
+        assert archive.read("docs/a.txt") == b"alpha"
+        assert archive.read("docs/sub/b.bin") == bytes(range(256)) * 9000
+        assert archive.getinfo("docs/a.txt").date_time == tuple(
+            v - v % 2 if n == 5 else v for n, v in enumerate(time.localtime(1_700_000_000)[:6]))
+    assert stat.S_IMODE(os.stat(body["abs"]).st_mode) == 0o600
+    assert body["size"] == os.path.getsize(body["abs"])
+    # The temporary zip is never listed.
+    assert [e["name"] for e in get(client, "list", root="r0")["entries"]] == ["docs", "other.txt"]
+
+
+def test_what_hermes_refuses_stays_out_and_is_counted(client, fs, allow):
+    tree(fs[0], {"docs/a.txt": b"a", "docs/.env": b"KEY=1", "docs/deep/auth.json": b"{}"})
+    allow.update({".env", "auth.json"})
+    body = pack(client)
+    assert names(body) == ["docs/", "docs/a.txt", "docs/deep/"]
+    assert body["left_out"]["refused"] == 2
+    assert b"KEY=1" not in open(body["abs"], "rb").read()
+
+
+def test_links_are_never_followed(client, fs, allow, tmp_path):
+    root, _ = fs
+    outside = tmp_path / "outside"
+    tree(outside, {"secret.txt": b"secret", "dir/deep.txt": b"deep"})
+    tree(root, {"docs/a.txt": b"a", "inside.txt": b"in"})
+    (root / "docs/file-out").symlink_to(outside / "secret.txt")
+    (root / "docs/dir-out").symlink_to(outside / "dir")
+    (root / "docs/file-in").symlink_to(root / "inside.txt")
+    (root / "docs/loop").symlink_to(root / "docs")
+    body = pack(client)
+    assert names(body) == ["docs/", "docs/a.txt"]
+    assert body["left_out"]["links"] == 4
+
+
+@pytest.mark.parametrize("path, code", [
+    ("", "bad_path"), (".", "bad_path"), ("..", "bad_path"), ("../outside", "bad_path"), ("/etc", "bad_path"),
+    ("missing", "not_a_dir"), ("a.txt", "not_a_dir"), ("link-out", "outside_root"), ("link-in", "is_link"),
+    ("link-out/dir", "outside_root")])
+def test_refused_folders(client, fs, allow, tmp_path, path, code):
+    root, _ = fs
+    tree(tmp_path / "outside", {"dir/x": b"x"})
+    tree(root, {"a.txt": b"a", "docs/a": b"a"})
+    (root / "link-out").symlink_to(tmp_path / "outside")
+    (root / "link-in").symlink_to(root / "docs")
+    error(pack(client, path), code)
+    assert temps(root) == []
+
+
+def test_a_hermes_home_inside_the_folder_stays_out(api, client, fs, allow, monkeypatch):
+    root, _ = fs
+    tree(root, {"docs/a.txt": b"a", "docs/home/config.txt": b"private"})
+    monkeypatch.setattr(api, "_hermes_homes", lambda: {root / "docs/home"})
+    body = pack(client)
+    assert names(body) == ["docs/", "docs/a.txt"]
+    assert body["left_out"]["refused"] == 1
+    error(pack(client, "docs/home", OTHER), "protected")
+
+
+def test_a_folder_swapped_for_a_link_after_the_scan_cannot_lead_out(api, client, fs, allow, monkeypatch, tmp_path):
+    root, _ = fs
+    outside = tmp_path / "outside"
+    tree(outside, {"b.txt": b"secret"})
+    tree(root, {"docs/a.txt": b"a", "docs/sub/b.txt": b"fine"})
+    write = api._archive_write
+
+    def swapped(*args):
+        (root / "docs/sub").rename(root / "docs/moved")
+        (root / "docs/sub").symlink_to(outside)
+        return write(*args)
+    monkeypatch.setattr(api, "_archive_write", swapped)
+    body = pack(client)
+    assert names(body) == ["docs/", "docs/a.txt", "docs/sub/"]
+    assert body["left_out"]["unreadable"] == 1
+    assert body["files"] == 1
+
+
+def test_a_file_swapped_after_the_scan_is_left_out(api, client, fs, allow, monkeypatch, tmp_path):
+    root, _ = fs
+    tree(tmp_path / "outside", {"secret.txt": b"secret"})
+    tree(root, {"docs/a.txt": b"a", "docs/b.txt": b"b", "docs/c.txt": b"c"})
+    write = api._archive_write
+
+    def swapped(*args):
+        (root / "docs/a.txt").unlink()
+        (root / "docs/a.txt").symlink_to(tmp_path / "outside/secret.txt")
+        (tmp_path / "new").write_bytes(b"another file")
+        os.replace(tmp_path / "new", root / "docs/b.txt")
+        return write(*args)
+    monkeypatch.setattr(api, "_archive_write", swapped)
+    body = pack(client)
+    assert names(body) == ["docs/", "docs/c.txt"]
+    assert body["left_out"]["unreadable"] == 2
+
+
+def test_the_selected_folder_swapped_while_opening_is_refused(api, client, fs, allow, monkeypatch, tmp_path):
+    root, _ = fs
+    tree(tmp_path / "outside", {"docs/secret.txt": b"secret"})
+    tree(root, {"box/docs/a.txt": b"a"})
+    real = api.os.open
+
+    def opening(path, flags, *args, **kwargs):
+        if str(path) == str(root / "box/docs") and "dir_fd" not in kwargs:
+            (root / "box").rename(root / "kept")
+            (root / "box").symlink_to(tmp_path / "outside")
+        return real(path, flags, *args, **kwargs)
+    monkeypatch.setattr(api.os, "open", opening)
+    error(pack(client, "box/docs"), "outside_root")
+    assert temps(root) == [] and temps(tmp_path / "outside") == []
+
+
+def test_unsafe_names_and_special_files_are_left_out(client, fs, allow):
+    root, _ = fs
+    tree(root, {"docs/a.txt": b"a", "docs/..\\..\\evil.txt": b"x", "docs/line\nbreak": b"x"})
+    os.mkfifo(root / "docs/pipe")
+    body = pack(client)
+    assert names(body) == ["docs/", "docs/a.txt"]
+    assert body["left_out"]["unreadable"] == 3
+
+
+def test_too_large_and_too_many_are_refused_before_anything_is_written(api, client, fs, allow, monkeypatch):
+    root, _ = fs
+    tree(root, {"docs/a.txt": b"a" * 60, "docs/b.txt": b"b" * 60})
+    monkeypatch.setattr(api, "_archive_write", lambda *a: pytest.fail("must not start writing"))
+    monkeypatch.setattr(api, "ARCHIVE_MAX_BYTES", 100)
+    body = pack(client)
+    error(body, "archive_too_large")
+    assert body["max_bytes"] == 100
+    monkeypatch.setattr(api, "ARCHIVE_MAX_BYTES", 1000)
+    monkeypatch.setattr(api, "ARCHIVE_MAX_ITEMS", 1)
+    body = pack(client)
+    error(body, "archive_too_many")
+    assert body["max_items"] == 1
+    monkeypatch.setattr(api, "ARCHIVE_MAX_ITEMS", 10)
+    monkeypatch.setattr(api.shutil, "disk_usage", lambda path: type("U", (), {"free": 100})())
+    error(pack(client), "no_space")
+    assert temps(root) == []
+
+
+def test_files_that_grow_past_the_limit_stop_the_write(api, client, fs, allow, monkeypatch):
+    root, _ = fs
+    tree(root, {"docs/a.txt": b"a" * 60})
+    write = api._archive_write
+
+    def grown(*args):
+        (root / "docs/a.txt").write_bytes(b"a" * 200)
+        return write(*args)
+    monkeypatch.setattr(api, "_archive_write", grown)
+    monkeypatch.setattr(api, "ARCHIVE_MAX_BYTES", 100)
+    error(pack(client), "archive_too_large")
+    assert temps(root) == []
+
+
+def test_nothing_downloadable_is_said_so_but_an_empty_folder_packs(client, fs, allow):
+    tree(fs[0], {"docs/.env": b"x", "empty": None})
+    allow.add(".env")
+    body = pack(client)
+    error(body, "archive_empty")
+    assert body["left_out"]["refused"] == 1
+    assert names(pack(client, "empty")) == ["empty/"]
+
+
+@pytest.mark.parametrize("failure, code", [(OSError(28, "full"), "no_space"), (OSError(5, "io"), "io_error")])
+def test_a_failed_write_leaves_nothing_behind(api, client, fs, allow, monkeypatch, failure, code):
+    root, _ = fs
+    tree(root, {"docs/a.txt": b"a"})
+    write = api._archive_write
+
+    def failing(*args):
+        write(*args)
+        assert len(temps(root)) == 1
+        raise failure
+    monkeypatch.setattr(api, "_archive_write", failing)
+    error(pack(client), code)
+    assert temps(root) == [] and api._ARCHIVES == {}
+
+
+def test_cancel_while_packing_leaves_nothing_behind(api, client, fs, allow, monkeypatch):
+    root, _ = fs
+    tree(root, {"docs/a.txt": b"a", "docs/b.txt": b"b"})
+    write = api._archive_write
+
+    def cancelled(*args):
+        assert api.archive_discard(api.ArchiveDiscard(archive_id=ID)) == {"ok": True}
+        return write(*args)
+    monkeypatch.setattr(api, "_archive_write", cancelled)
+    error(pack(client), "archive_cancelled")
+    assert temps(root) == [] and api._ARCHIVES == {}
+
+
+def test_timeout_leaves_nothing_behind(api, client, fs, allow, monkeypatch):
+    tree(fs[0], {"docs/a.txt": b"a"})
+    monkeypatch.setattr(api, "ARCHIVE_SECONDS", -1.0)
+    error(pack(client), "archive_timeout")
+    assert temps(fs[0]) == []
+
+
+def test_discard_removes_a_finished_archive_and_unknown_ids_do_nothing(api, client, fs, allow):
+    root, _ = fs
+    tree(root, {"docs/a.txt": b"a"})
+    body = pack(client)
+    assert post(client, "archive/discard", archive_id=OTHER) == {"ok": True}
+    assert os.path.exists(body["abs"])
+    assert post(client, "archive/discard", archive_id=ID) == {"ok": True}
+    assert temps(root) == [] and api._ARCHIVES == {}
+    assert post(client, "archive/discard", archive_id=ID) == {"ok": True}
+
+
+@pytest.mark.parametrize("saved", [True, False])
+def test_an_archive_goes_away_by_itself(api, client, fs, allow, monkeypatch, saved):
+    root, _ = fs
+    tree(root, {"docs/a.txt": b"a"})
+    monkeypatch.setattr(api, "ARCHIVE_SAVED_SECONDS" if saved else "ARCHIVE_KEEP_SECONDS", 0.05)
+    pack(client)
+    if saved:
+        assert len(temps(root)) == 1
+        post(client, "archive/discard", archive_id=ID, saved=True)
+    for _ in range(100):
+        if not temps(root):
+            break
+        time.sleep(0.05)
+    assert temps(root) == [] and api._ARCHIVES == {}
+
+
+def test_a_used_id_is_refused_and_the_first_archive_stays(client, fs, allow):
+    tree(fs[0], {"docs/a.txt": b"a"})
+    body = pack(client)
+    error(pack(client), "bad_archive_id")
+    assert os.path.exists(body["abs"])
+    for bad in ("", "A" * 32, "../" + "a" * 29, "a" * 31):
+        error(pack(client, archive_id=bad), "bad_archive_id")
+
+
+def test_one_at_a_time(api, client, fs, allow):
+    tree(fs[0], {"docs/a.txt": b"a"})
+    with api._ARCHIVE_SLOT:
+        error(pack(client), "archive_busy")
+    assert pack(client)["ok"]
+
+
+def test_root_change_is_refused(client, fs, allow):
+    tree(fs[0], {"docs/a.txt": b"a"})
+    error(pack(client, root_path="/somewhere/else"), "root_changed")
+
+
+def test_a_file_with_a_nonsense_date_still_packs(client, fs, allow):
+    tree(fs[0], {"docs/old.txt": b"a"})
+    os.utime(fs[0] / "docs/old.txt", (0, 0))
+    assert "docs/old.txt" in names(pack(client))
+
+
+def test_without_hermes_rules_there_is_no_folder_download(api, client, fs, monkeypatch):
+    tree(fs[0], {"docs/a.txt": b"a"})
+    monkeypatch.setattr(api, "_host_download", lambda: None)
+    assert get(client, "roots")["folder_download"] is False
+    error(pack(client), "archive_unsupported")
+    monkeypatch.setattr(api, "_host_download", lambda: (lambda path: None))
+    assert get(client, "roots")["folder_download"] is True
+
+
+def test_the_separate_plugin_process_has_no_folder_download(api, monkeypatch):
+    isolation = pytest.importorskip("hermes_cli.plugin_isolation")
+    pytest.importorskip("hermes_cli.web_routers.files")
+    assert api._host_download() is not None
+    monkeypatch.setenv(isolation.HOST_PROCESS_ENV, "1")
+    assert api._host_download() is None
+
+
+def test_the_zip_holds_exactly_what_hermes_serves_one_by_one(api, client, fs, monkeypatch):
+    """Against the installed Hermes: every file is asked for through its real download route as well."""
+    files = pytest.importorskip("hermes_cli.web_routers.files")
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    app = FastAPI()
+    app.include_router(files.router)
+    hermes = TestClient(app)
+    root, _ = fs
+    tree(root, {f"docs/{name}": b"content" for name in (
+        "a.txt", ".gitignore", "idle.db", ".env", ".env.local", ".ENV", "auth.json", "config.yaml", ".npmrc",
+        ".ssh/id_rsa", ".aws/credentials", "mcp-tokens/server.json", "deep/er/auth.json", "deep/er/notes.md")})
+    served = {p.relative_to(root).as_posix() for p in (root / "docs").rglob("*") if p.is_file()
+              and hermes.get("/api/fs/download", params={"path": str(p)}).status_code == 200}
+    everything = {p.relative_to(root).as_posix() for p in (root / "docs").rglob("*") if p.is_file()}
+    assert {"docs/a.txt", "docs/deep/er/notes.md"} <= served  # the route answers at all
+    assert not served & {"docs/.env", "docs/auth.json", "docs/config.yaml", "docs/deep/er/auth.json"}
+    assert get(client, "roots")["folder_download"] is True
+    body = pack(client)
+    assert {n for n in names(body) if not n.endswith("/")} == served
+    assert body["left_out"] == {"refused": len(everything - served), "links": 0, "unreadable": 0}
+    # Hermes also serves the finished archive itself, where it lies.
+    answer = hermes.get("/api/fs/download", params={"path": body["abs"]})
+    assert answer.status_code == 200 and len(answer.content) == body["size"]
+
+    def in_use(path):
+        if path.name == "idle.db":
+            raise files.HTTPException(status_code=409, detail="in use")
+    monkeypatch.setattr(files, "_refuse_live_database", in_use)
+    assert "docs/idle.db" not in names(pack(client, archive_id=OTHER))

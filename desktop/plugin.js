@@ -3,7 +3,7 @@
 // src/desktop/plugin.tsx
 import {
   COMPOSER_AREAS,
-  host as host10,
+  host as host11,
   ROUTES_AREA,
   SIDEBAR_NAV_AREA
 } from "@hermes/plugin-sdk";
@@ -60,6 +60,20 @@ var S = {
   cardFolderChanged: "Cloud Files settings changed. Ask the agent for the file again.",
   copyPath: "Copy path",
   download: "Download",
+  cancelFolder: (name) => `Packing ${name}\u2026 Cancel`,
+  folderFailedToPack: (name, reason2) => `${name} wasn't downloaded. ${reason2}`,
+  folderTooLarge: (max) => `The folder is larger than ${mb(max)}, the most Cloud Files packs at once. Open it and download smaller folders.`,
+  folderTooMany: (max) => `The folder has more than ${max.toLocaleString()} items, the most Cloud Files packs at once. Open it and download smaller folders.`,
+  /** What the zip lacks, or '' when it is complete. */
+  folderLeftOut: (name, left) => {
+    const parts = [
+      left.refused && `${left.refused} that Hermes doesn't let anyone download (such as files with keys or passwords)`,
+      left.links && `${left.links} ${left.links === 1 ? "link" : "links"}`,
+      left.unreadable && `${left.unreadable} that couldn't be read`
+    ].filter(Boolean);
+    const n = left.refused + left.links + left.unreadable;
+    return n ? `${name}.zip is missing ${n === 1 ? "1 item" : `${n} items`}: ${parts.join(", ")}.` : "";
+  },
   maxPerFile: (bytes) => `Up to ${mb(bytes)} per file`,
   emptyFolder: "This folder is empty \u2014 drop files here or use Upload",
   emptyFolderPick: "This folder is empty",
@@ -112,7 +126,7 @@ var S = {
   queued: "Queued",
   done: "Done",
   savedAs: (name) => `Saved as "${name}"`,
-  failed: (reason) => `Failed: ${reason}`,
+  failed: (reason2) => `Failed: ${reason2}`,
   canceledItem: "Canceled",
   clear: "Clear",
   tooLarge: (max) => `Too large (max ${mb(max)})`,
@@ -145,7 +159,7 @@ var S = {
   copyLocations: "Copy locations",
   locationsCopied: "Locations copied",
   chatChanged: "The chat changed while this was open, so the locations weren't inserted. Copy them instead.",
-  importFailed: (name, reason) => `${name}: ${reason}`,
+  importFailed: (name, reason2) => `${name}: ${reason2}`,
   importAndInsert: "Import and insert",
   show: "Show",
   close: "Close",
@@ -159,7 +173,7 @@ var S = {
   save: "Save",
   backToEditing: "Back to editing",
   saved: "Saved",
-  notSaved: (name, reason) => `${name} wasn't saved. ${reason}`,
+  notSaved: (name, reason2) => `${name} wasn't saved. ${reason2}`,
   changedSince: (profile) => `It changed on ${machineOf(profile)} since you opened it.`,
   movedOrDeleted: (profile) => `It was moved or deleted on ${machineOf(profile)}.`,
   loadingFile: "Opening\u2026",
@@ -218,7 +232,15 @@ var CODE_TEXT = {
   no_free_name: "No free name is left for this file here. Rename it and try again.",
   chunk_too_large: "Part of the upload was too large for the agent's machine. Try again.",
   offset: "The upload got out of step with the server. Try again.",
-  bad_upload_id: "The upload is no longer valid. Try again."
+  bad_upload_id: "The upload is no longer valid. Try again.",
+  bad_archive_id: "The download is no longer valid. Try again.",
+  archive_unsupported: "This agent can\u2019t pack folders. Download the files one at a time.",
+  archive_busy: "Another folder is being packed. Try again in a moment.",
+  archive_too_large: "The folder is too large to pack at once. Open it and download smaller folders.",
+  archive_too_many: "The folder has too many items to pack at once. Open it and download smaller folders.",
+  archive_empty: "Nothing in it can be downloaded.",
+  archive_timeout: "Packing took too long. Open the folder and download smaller folders.",
+  archive_cancelled: "The download was cancelled."
 };
 var FILE_CODE_TEXT = {
   not_editable: "Only .md, .markdown and .txt files can be opened here.",
@@ -1016,6 +1038,11 @@ function useBrowser(roots, mode) {
     saveFor: (entry) => {
       const now = shown?.entries.find((e) => e.abs === entry.abs);
       return now && !now.is_dir && !now.link_outside && shown?.save || null;
+    },
+    /** The same for a folder, when this agent can pack one. */
+    folderSaveFor: (entry) => {
+      const now = shown?.entries.find((e) => e.abs === entry.abs);
+      return roots.folder_download && now?.is_dir && !now.link_outside && shown?.save || null;
     }
   };
 }
@@ -1062,9 +1089,9 @@ function LoadError({ error, onRetry }) {
   }
   return /* @__PURE__ */ jsx("div", { style: { padding: 32 }, children: /* @__PURE__ */ jsx(ErrorState, { description: error instanceof ApiError ? error.message : transportText(error), title: S.loadFailed, children: retry }) });
 }
-function NoRoots({ reason, onOpenSettings }) {
+function NoRoots({ reason: reason2, onOpenSettings }) {
   return /* @__PURE__ */ jsxs("div", { style: { display: "grid", gap: 8, justifyItems: "center", padding: "8px 32px 32px", textAlign: "center" }, children: [
-    /* @__PURE__ */ jsx(EmptyState, { description: reason ?? codeText("no_roots"), title: S.noRootsTitle }),
+    /* @__PURE__ */ jsx(EmptyState, { description: reason2 ?? codeText("no_roots"), title: S.noRootsTitle }),
     /* @__PURE__ */ jsx(
       Button,
       {
@@ -1248,9 +1275,9 @@ function EntryList({ b, height, onOpenFile, dragOut }) {
   }
   const changeNotice = data ? S.changedCounts(newCount, updatedCount) : "";
   const truncated = searching ? found.data?.truncated : listing.data?.truncated;
-  const reason = searching ? found.data?.reason : void 0;
-  const stopped = reason === "time" || reason === "visits";
-  const truncationNote = stopped ? S.searchStopped(found.data?.visited ?? 0) : reason === "results" ? S.searchMore(entries.length) : S.truncated(entries.length);
+  const reason2 = searching ? found.data?.reason : void 0;
+  const stopped = reason2 === "time" || reason2 === "visits";
+  const truncationNote = stopped ? S.searchStopped(found.data?.visited ?? 0) : reason2 === "results" ? S.searchMore(entries.length) : S.truncated(entries.length);
   const skipped = searching && !truncated ? found.data?.skipped ?? 0 : 0;
   const skippedNote = skipped > 0 ? S.searchSkipped(skipped) : null;
   const searchNote = !searching ? null : truncated ? truncationNote : skippedNote;
@@ -1416,14 +1443,14 @@ function EntryRow({ b, entry, mark, onOpen, searching, tabStop, onFocus, onNavKe
 }
 
 // src/desktop/card.tsx
-import { atom as atom7, Button as Button8, Codicon as Codicon6, host as host9, useQuery as useQuery3, useValue as useValue6 } from "@hermes/plugin-sdk";
+import { atom as atom8, Button as Button8, Codicon as Codicon6, host as host10, useQuery as useQuery3, useValue as useValue6 } from "@hermes/plugin-sdk";
 
 // src/desktop/chat.tsx
-import { Button as Button7, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, host as host8 } from "@hermes/plugin-sdk";
+import { Button as Button7, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, host as host9 } from "@hermes/plugin-sdk";
 
 // src/desktop/picker.tsx
 import {
-  atom as atom6,
+  atom as atom7,
   Button as Button6,
   Dialog as Dialog3,
   DialogContent as DialogContent3,
@@ -1431,7 +1458,7 @@ import {
   DialogHeader as DialogHeader3,
   DialogTitle as DialogTitle3,
   EmptyState as EmptyState4,
-  host as host7,
+  host as host8,
   useValue as useValue5
 } from "@hermes/plugin-sdk";
 import { useEffect as useEffect5, useRef as useRef5 } from "react";
@@ -1704,7 +1731,7 @@ function ImportFailures({ failures }) {
 
 // src/desktop/page.tsx
 import {
-  atom as atom5,
+  atom as atom6,
   Button as Button5,
   Codicon as Codicon5,
   Dialog as Dialog2,
@@ -1713,7 +1740,7 @@ import {
   DialogHeader as DialogHeader2,
   DialogTitle as DialogTitle2,
   EmptyState as EmptyState3,
-  host as host6,
+  host as host7,
   Input,
   Skeleton as Skeleton5,
   useQueryClient as useQueryClient2,
@@ -2163,8 +2190,60 @@ function DiffView({ diff, style }) {
   ) });
 }
 
+// src/desktop/folder-download.ts
+import { atom as atom5, host as host5 } from "@hermes/plugin-sdk";
+var ARCHIVE_TIMEOUT_MS = 27e4;
+var $folderJob = atom5(null);
+var newId = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
+async function downloadFolder(entry, root, save) {
+  if ($folderJob.get()) return;
+  const scope = scopeKey();
+  const id = newId();
+  let cancelled = false;
+  const discard = (saved) => scopeKey() === scope ? call("/archive/discard", { method: "POST", body: { archive_id: id, saved } }).then(() => {
+  }, () => {
+  }) : Promise.resolve();
+  const job = {
+    name: entry.name,
+    cancel: () => {
+      cancelled = true;
+      if ($folderJob.get() === job) $folderJob.set(null);
+      void discard(false);
+    }
+  };
+  $folderJob.set(job);
+  let archive;
+  try {
+    archive = await call("/archive", {
+      method: "POST",
+      body: { root: root.id, root_path: root.path, path: entry.rel, archive_id: id },
+      timeoutMs: ARCHIVE_TIMEOUT_MS
+    });
+  } catch (error) {
+    if (!cancelled) host5.notify({ kind: "error", message: S.folderFailedToPack(entry.name, reason(error)) });
+    return void discard(false);
+  } finally {
+    if ($folderJob.get() === job) $folderJob.set(null);
+  }
+  if (cancelled) return discard(false);
+  const left = S.folderLeftOut(entry.name, archive.left_out);
+  if (left) host5.notify({ kind: "warning", message: left });
+  try {
+    await save(archive.abs, archive.name);
+  } finally {
+    await discard(true);
+  }
+}
+function reason(error) {
+  if (error instanceof ApiError) {
+    if (error.code === "archive_too_large") return S.folderTooLarge(Number(error.body?.max_bytes));
+    if (error.code === "archive_too_many") return S.folderTooMany(Number(error.body?.max_items));
+  }
+  return errorText(error);
+}
+
 // src/desktop/preview.tsx
-import { Button as Button4, Codicon as Codicon4, host as host5, Skeleton as Skeleton4, useValue as useValue3 } from "@hermes/plugin-sdk";
+import { Button as Button4, Codicon as Codicon4, host as host6, Skeleton as Skeleton4, useValue as useValue3 } from "@hermes/plugin-sdk";
 import { useEffect as useEffect3, useMemo as useMemo3, useState as useState4 } from "react";
 import { jsx as jsx4, jsxs as jsxs4 } from "react/jsx-runtime";
 var MAX_ROWS = 1e3;
@@ -2210,8 +2289,8 @@ function load2(doc, setDoc) {
 }
 var extension2 = (name) => name.slice(name.lastIndexOf(".") + 1).toLowerCase();
 function Preview({ doc, setDoc, onClose }) {
-  const connectionId = useValue3(host5.state.connectionId);
-  const profile = useValue3(host5.state.profile);
+  const connectionId = useValue3(host6.state.connectionId);
+  const profile = useValue3(host6.state.profile);
   const here = doc.pin.connectionId === connectionId && doc.pin.profile === profile;
   useEffect3(() => {
     if (doc.id !== 0) return;
@@ -2222,7 +2301,7 @@ function Preview({ doc, setDoc, onClose }) {
       load2(doc, setDoc);
     };
     attempt();
-    const stops = [host5.state.connectionId.listen(attempt), host5.state.profile.listen(attempt)];
+    const stops = [host6.state.connectionId.listen(attempt), host6.state.profile.listen(attempt)];
     return () => stops.forEach((stop) => stop());
   }, [doc.id, doc.pin.connectionId, doc.pin.profile, doc.root, doc.path]);
   const blob = doc.preview?.blob;
@@ -2331,9 +2410,9 @@ function filesFromInput(list) {
 import { Fragment as Fragment3, jsx as jsx5, jsxs as jsxs5 } from "react/jsx-runtime";
 var muted5 = { color: "var(--ui-text-tertiary)" };
 var pad = "0 20px";
-var desktopVersion = true ? "0.8.0" : "unknown";
-var $batch = atom5(null);
-var currentPin = () => ({ connectionId: host6.state.connectionId.get(), profile: host6.state.profile.get() });
+var desktopVersion = true ? "0.9.0" : "unknown";
+var $batch = atom6(null);
+var currentPin = () => ({ connectionId: host7.state.connectionId.get(), profile: host7.state.profile.get() });
 function dragFromPage(event, [connectionId, profile]) {
   if (canReference([connectionId, profile], S.dragOtherAgent)) return true;
   event.preventDefault();
@@ -2345,11 +2424,11 @@ function enqueueUpload(input, dest, limits, pin = currentPin()) {
   const snap = batch?.getSnapshot();
   const sameAgent = snap?.profile === pin.profile && snap?.connectionId === pin.connectionId;
   if (snap?.running && !snap.canceled && !sameAgent) {
-    host6.notify({ kind: "warning", message: S.busyElsewhere });
+    host7.notify({ kind: "warning", message: S.busyElsewhere });
     return;
   }
   if (!batch || !snap || snap.canceled || !sameAgent) {
-    batch = new UploadBatch(limits, { rest, state: host6.state }, pin);
+    batch = new UploadBatch(limits, { rest, state: host7.state }, pin);
     $batch.set(batch);
   }
   batch.add(input, dest, limits);
@@ -2358,8 +2437,8 @@ function enqueueUpload(input, dest, limits, pin = currentPin()) {
 function CloudFilesPage() {
   const available = useValue4($available);
   const unreachable = useValue4($unreachable);
-  const profile = useValue4(host6.state.profile);
-  const connectionId = useValue4(host6.state.connectionId);
+  const profile = useValue4(host7.state.profile);
+  const connectionId = useValue4(host7.state.connectionId);
   const [doc, setDoc] = useOpenDoc();
   if (available === null) {
     return /* @__PURE__ */ jsx5(Frame, { profile, children: unreachable?.probe === "cloud" ? /* @__PURE__ */ jsxs5("div", { style: { display: "grid", gap: 8, justifyItems: "center", padding: 32 }, children: [
@@ -2389,7 +2468,7 @@ function PageBody({ profile, ...open }) {
   return /* @__PURE__ */ jsx5(Files, { profile, roots: roots.data, ...open });
 }
 function Frame({ children, profile, controls, onDropInput, dropLabel }) {
-  const info = useValue4($scopeInfo)[scopeKey(useValue4(host6.state.connectionId), profile)];
+  const info = useValue4($scopeInfo)[scopeKey(useValue4(host7.state.connectionId), profile)];
   const copyDiagnostics = () => {
     const text = [
       `Cloud Files desktop ${desktopVersion}`,
@@ -2399,7 +2478,7 @@ function Frame({ children, profile, controls, onDropInput, dropLabel }) {
       `Folders available: ${info?.folders ?? "unknown"}`,
       `Last error: ${info?.error ?? "none"}`
     ].join("\n");
-    void pluginCtx().os.writeClipboard(text).then((ok) => ok, () => false).then((ok) => host6.notify(ok ? { kind: "success", message: S.diagnosticsCopied } : { kind: "error", message: S.copyFailed }));
+    void pluginCtx().os.writeClipboard(text).then((ok) => ok, () => false).then((ok) => host7.notify(ok ? { kind: "success", message: S.diagnosticsCopied } : { kind: "error", message: S.copyFailed }));
   };
   const [over, setOver] = useState5(false);
   const depth = useRef4(0);
@@ -2468,7 +2547,7 @@ function Files({ profile, roots, doc, setDoc }) {
   const b = useBrowser(roots, "page");
   const reveal = useValue4($reveal);
   useLiveRefresh();
-  const pin = { connectionId: useValue4(host6.state.connectionId), profile };
+  const pin = { connectionId: useValue4(host7.state.connectionId), profile };
   const guard = useLeaveGuard(doc);
   const queryClient = useQueryClient2();
   const [newFolder, setNewFolder] = useState5(false);
@@ -2486,6 +2565,8 @@ function Files({ profile, roots, doc, setDoc }) {
   }, [driveOn]);
   const only = b.selected.size === 1 ? [...b.selected.values()][0] : void 0;
   const save = only ? b.saveFor(only) : null;
+  const folderSave = only ? b.folderSaveFor(only) : null;
+  const packing = useValue4($folderJob);
   const openFile = (entry) => {
     if (!b.root || doc?.root === b.root.id && doc.path === entry.rel) return;
     const root = b.root;
@@ -2509,7 +2590,7 @@ function Files({ profile, roots, doc, setDoc }) {
   const showDestination = (dest2, pin2, want) => {
     const now = currentPin();
     if (now.connectionId !== pin2.connectionId || now.profile !== pin2.profile) {
-      host6.notify({ kind: "warning", message: S.showOtherAgent(pin2.profile) });
+      host7.notify({ kind: "warning", message: S.showOtherAgent(pin2.profile) });
       return;
     }
     guard.leave(() => {
@@ -2527,12 +2608,12 @@ function Files({ profile, roots, doc, setDoc }) {
     if (Date.now() - reveal.at > REVEAL_TTL_MS) return;
     const now = currentPin();
     if (now.connectionId !== reveal.pin.connectionId || now.profile !== reveal.pin.profile) {
-      host6.notify({ kind: "warning", message: S.cardOtherAgent(reveal.pin.profile) });
+      host7.notify({ kind: "warning", message: S.cardOtherAgent(reveal.pin.profile) });
       return;
     }
     const root = roots.roots.find((r) => r.id === reveal.root && r.path === reveal.rootPath);
     if (!root) {
-      host6.notify({ kind: "warning", message: S.cardFolderChanged });
+      host7.notify({ kind: "warning", message: S.cardFolderChanged });
       return;
     }
     const { entry } = reveal;
@@ -2562,7 +2643,7 @@ function Files({ profile, roots, doc, setDoc }) {
   };
   const copyPaths = () => {
     const text = [...b.selected.keys()].join("\n");
-    void pluginCtx().os.writeClipboard(text).then((ok) => ok, () => false).then((ok) => host6.notify(ok ? { kind: "success", message: S.copied(b.selected.size) } : { kind: "error", message: S.copyFailed }));
+    void pluginCtx().os.writeClipboard(text).then((ok) => ok, () => false).then((ok) => host7.notify(ok ? { kind: "success", message: S.copied(b.selected.size) } : { kind: "error", message: S.copyFailed }));
   };
   return /* @__PURE__ */ jsxs5(
     Frame,
@@ -2573,7 +2654,7 @@ function Files({ profile, roots, doc, setDoc }) {
         // No uploads while a file is open: the folder tools are hidden, and the shown folder is the file's.
         inDrive || doc ? void 0 : (pending, pin2) => void pending.then(
           (input) => enqueueUpload(input, dest, limits, pin2),
-          (error) => host6.notify({ kind: "error", message: errorText(error) })
+          (error) => host7.notify({ kind: "error", message: errorText(error) })
         )
       ),
       profile,
@@ -2591,6 +2672,7 @@ function Files({ profile, roots, doc, setDoc }) {
               /* @__PURE__ */ jsx5(AddToChat, { disabled: ![...b.selected.values()].some((e) => !e.link_outside), entries: b.picked, pin }),
               /* @__PURE__ */ jsx5(AskAgent, { disabled: ![...b.selected.values()].some((e) => !e.link_outside), entries: b.picked, pin, selectionSize: () => b.selected.size }),
               only && save && /* @__PURE__ */ jsx5(ToolButton, { icon: "cloud-download", label: S.download, onClick: () => void save(only.abs, only.name) }),
+              packing ? /* @__PURE__ */ jsx5(ToolButton, { icon: "close", label: S.cancelFolder(packing.name), onClick: packing.cancel }) : only && folderSave && b.root && /* @__PURE__ */ jsx5(ToolButton, { icon: "cloud-download", label: S.download, onClick: () => void downloadFolder(only, b.root, folderSave) }),
               only && isOpenable(only) && /* @__PURE__ */ jsx5(ToolButton, { icon: "go-to-file", label: S.open, onClick: () => openFile(only) })
             ] }),
             /* @__PURE__ */ jsx5("input", { hidden: true, multiple: true, onChange: (event) => fromInput(event.currentTarget), ref: filesInput, type: "file" }),
@@ -2630,7 +2712,7 @@ function DrivePane({ dest, label }) {
   const d = useDriveBrowser();
   const job = useImport(useValue4($driveJob));
   const start = () => {
-    const next = new DriveImport([...d.selected.values()], dest.root, currentPin(), { rest, state: host6.state }, dest.folder, dest.rootPath);
+    const next = new DriveImport([...d.selected.values()], dest.root, currentPin(), { rest, state: host7.state }, dest.folder, dest.rootPath);
     $driveJob.set(next);
     d.clear();
     void next.start();
@@ -2656,8 +2738,8 @@ function DrivePane({ dest, label }) {
 function ImportStatus({ onShow, onSettled }) {
   const job = useValue4($driveJob);
   const snap = useImport(job);
-  const profile = useValue4(host6.state.profile);
-  const connectionId = useValue4(host6.state.connectionId);
+  const profile = useValue4(host7.state.profile);
+  const connectionId = useValue4(host7.state.connectionId);
   const wasRunning = useRef4(false);
   useEffect4(() => {
     if (wasRunning.current && !snap?.running) onSettled();
@@ -2702,7 +2784,7 @@ function NewFolderDialog({ b, open, onOpenChange, onCreated }) {
       await call("/mkdir", { method: "POST", body: { root: b.root?.id, root_path: b.root?.path, path: joinPath(b.path, trimmed) } });
       onOpenChange(false);
       onCreated();
-      host6.notify({ kind: "success", message: S.folderCreated(trimmed) });
+      host7.notify({ kind: "success", message: S.folderCreated(trimmed) });
     } catch (failure) {
       setError(failure instanceof ApiError ? failure.message : errorText(failure));
     } finally {
@@ -2753,8 +2835,8 @@ function Bar({ value, label, style }) {
 function UploadDrawer({ roots, onSettled, onShow }) {
   const batch = useValue4($batch);
   const snap = useBatch(batch);
-  const profile = useValue4(host6.state.profile);
-  const connectionId = useValue4(host6.state.connectionId);
+  const profile = useValue4(host7.state.profile);
+  const connectionId = useValue4(host7.state.connectionId);
   const here = snap.profile === profile && snap.connectionId === connectionId;
   const [collapsed, setCollapsed] = useState5(false);
   const wasRunning = useRef4(false);
@@ -2812,30 +2894,30 @@ function UploadRow({ item, onRetry, onShow }) {
 
 // src/desktop/picker.tsx
 import { Fragment as Fragment4, jsx as jsx6, jsxs as jsxs6 } from "react/jsx-runtime";
-var $pickerOpen = atom6(false);
-var $insertText = atom6(null);
-var $hostClaim = atom6(null);
-var $pickerSource = atom6("cloud");
-var $pickerJob = atom6(null);
-var NO_OWNER = atom6(null);
-var $finished = atom6(null);
-var NO_SESSION = atom6(null);
-var focusedOwner = () => (host7.state.focusedSessionOwner ?? NO_OWNER).get();
-var pinReady = (pin) => host7.state.profile.get() === pin.profile && host7.state.connectionId.get() === pin.connectionId && !ownerMismatch(focusedOwner(), pin.connectionId, pin.profile);
-var $touched = atom6(false);
+var $pickerOpen = atom7(false);
+var $insertText = atom7(null);
+var $hostClaim = atom7(null);
+var $pickerSource = atom7("cloud");
+var $pickerJob = atom7(null);
+var NO_OWNER = atom7(null);
+var $finished = atom7(null);
+var NO_SESSION = atom7(null);
+var focusedOwner = () => (host8.state.focusedSessionOwner ?? NO_OWNER).get();
+var pinReady = (pin) => host8.state.profile.get() === pin.profile && host8.state.connectionId.get() === pin.connectionId && !ownerMismatch(focusedOwner(), pin.connectionId, pin.profile);
+var $touched = atom7(false);
 var openPin = null;
 var stopWatching = () => void 0;
 function pickerPinnedElsewhere() {
-  return $pickerOpen.get() && openPin !== null && (openPin.profile !== host7.state.profile.get() || openPin.connectionId !== host7.state.connectionId.get());
+  return $pickerOpen.get() && openPin !== null && (openPin.profile !== host8.state.profile.get() || openPin.connectionId !== host8.state.connectionId.get());
 }
 var pickerPinProfile = () => openPin?.profile;
 function watchOpen() {
   unwatch();
-  const { connectionId, profile } = host7.state;
+  const { connectionId, profile } = host8.state;
   openPin = { connectionId: connectionId.get(), profile: profile.get() };
   $touched.set(false);
   const touch = () => $touched.set(true);
-  const atoms = [profile, connectionId, host7.state.focusedSessionOwner ?? NO_OWNER, host7.state.activeSessionId ?? NO_SESSION];
+  const atoms = [profile, connectionId, host8.state.focusedSessionOwner ?? NO_OWNER, host8.state.activeSessionId ?? NO_SESSION];
   const stops = atoms.map((store) => store.listen(touch));
   stopWatching = () => stops.forEach((stop) => stop());
 }
@@ -2846,11 +2928,11 @@ function unwatch() {
 }
 var canInsert = (pin) => Boolean(pin) && !$touched.get() && pinReady(pin);
 function copyLocations(text) {
-  void pluginCtx().os.writeClipboard(text).then((ok) => ok, () => false).then((ok) => host7.notify(ok ? { kind: "success", message: S.locationsCopied } : { kind: "error", message: S.copyFailed }));
+  void pluginCtx().os.writeClipboard(text).then((ok) => ok, () => false).then((ok) => host8.notify(ok ? { kind: "success", message: S.locationsCopied } : { kind: "error", message: S.copyFailed }));
 }
 var ownerHold = (pin) => ({
   held: () => ownerMismatch(focusedOwner(), pin.connectionId, pin.profile),
-  subscribe: (wake) => (host7.state.focusedSessionOwner ?? NO_OWNER).subscribe(wake)
+  subscribe: (wake) => (host8.state.focusedSessionOwner ?? NO_OWNER).subscribe(wake)
 });
 function openPicker(insertText, source) {
   stopImport();
@@ -2910,9 +2992,9 @@ function closePicker() {
   $insertText.set(null);
 }
 function PickerDialog() {
-  const profile = useValue5(host7.state.profile);
-  const connectionId = useValue5(host7.state.connectionId);
-  const owner = useValue5(host7.state.focusedSessionOwner ?? NO_OWNER);
+  const profile = useValue5(host8.state.profile);
+  const connectionId = useValue5(host8.state.connectionId);
+  const owner = useValue5(host8.state.focusedSessionOwner ?? NO_OWNER);
   const mismatch = ownerMismatch(owner, connectionId, profile);
   const source = useValue5($pickerSource);
   const finished = useValue5($finished);
@@ -2988,7 +3070,7 @@ function DrivePicker({ roots }) {
   const start = () => {
     const insertText = $insertText.get();
     const pin = currentPin();
-    const job = new DriveImport([...d.selected.values()], roots.roots[0].id, pin, { rest, state: host7.state, hold: ownerHold(pin) }, void 0, roots.roots[0].path);
+    const job = new DriveImport([...d.selected.values()], roots.roots[0].id, pin, { rest, state: host8.state, hold: ownerHold(pin) }, void 0, roots.roots[0].path);
     $pickerJob.set(job);
     void job.start().then((done) => {
       if (done.canceled || $pickerJob.get() !== job || !done.imported.length) return;
@@ -3018,10 +3100,10 @@ function DrivePicker({ roots }) {
 // src/desktop/chat.tsx
 import { jsx as jsx7, jsxs as jsxs7 } from "react/jsx-runtime";
 function canReference([connectionId, profile], warning = S.addOtherAgent) {
-  const pin = { connectionId: host8.state.connectionId.get(), profile: host8.state.profile.get() };
-  const owner = host8.state.focusedSessionOwner?.get() ?? null;
+  const pin = { connectionId: host9.state.connectionId.get(), profile: host9.state.profile.get() };
+  const owner = host9.state.focusedSessionOwner?.get() ?? null;
   if ((pin.connectionId ?? "local") === connectionId && pin.profile === profile && !ownerMismatch(owner, pin.connectionId, pin.profile)) return true;
-  host8.notify({ kind: "warning", message: warning(owner?.profile ?? pin.profile, profile) });
+  host9.notify({ kind: "warning", message: warning(owner?.profile ?? pin.profile, profile) });
   return false;
 }
 function buildRefs(entries) {
@@ -3037,30 +3119,30 @@ function buildRefs(entries) {
   return { refs, skipped };
 }
 function AddToChat({ entries, pin, disabled, sessionId = null }) {
-  const composer = host8.composer;
+  const composer = host9.composer;
   if (typeof composer?.insertText !== "function") return null;
   const add = async () => {
     if (!canReference([pin.connectionId ?? "local", pin.profile])) return;
     const { refs, skipped } = buildRefs(entries());
-    if (skipped) host8.notify({ kind: "warning", message: S.refSkipped(skipped) });
+    if (skipped) host9.notify({ kind: "warning", message: S.refSkipped(skipped) });
     if (!refs.length) return;
     const ok = await Promise.resolve().then(() => composer.insertText(sessionId, refs.join(" "), { mode: "inline" })).catch(() => false);
-    host8.notify(ok ? { kind: "success", message: S.addedToChat(refs.length) } : { kind: "info", message: S.openChatFirst });
+    host9.notify(ok ? { kind: "success", message: S.addedToChat(refs.length) } : { kind: "info", message: S.openChatFirst });
   };
   return /* @__PURE__ */ jsx7(Button7, { disabled, onClick: () => void add(), size: "sm", variant: "ghost", children: S.addToChat });
 }
 function AskAgent({ entries, pin, disabled, sessionId = null, selectionSize }) {
-  const composer = host8.composer;
+  const composer = host9.composer;
   if (typeof composer?.insertText !== "function") return null;
   const canRename = () => (selectionSize ? selectionSize() : entries().length) === 1 && entries().length === 1 && !entries()[0].link_outside;
   const draft = async (text) => {
     if (text === S.askRenameText && !canRename()) return;
     if (!canReference([pin.connectionId ?? "local", pin.profile])) return;
     const { refs, skipped } = buildRefs(entries());
-    if (skipped) host8.notify({ kind: "warning", message: S.refSkipped(skipped) });
+    if (skipped) host9.notify({ kind: "warning", message: S.refSkipped(skipped) });
     if (!refs.length) return;
     const ok = await Promise.resolve().then(() => composer.insertText(sessionId, text(refs.join(" ")), { mode: "inline" })).catch(() => false);
-    host8.notify(ok ? { kind: "success", message: S.askDrafted } : { kind: "info", message: S.openChatFirst });
+    host9.notify(ok ? { kind: "success", message: S.askDrafted } : { kind: "info", message: S.openChatFirst });
   };
   return /* @__PURE__ */ jsxs7(DropdownMenu, { children: [
     /* @__PURE__ */ jsx7(DropdownMenuTrigger, { asChild: true, children: /* @__PURE__ */ jsx7(Button7, { disabled, size: "sm", variant: "ghost", children: S.askAgent }) }),
@@ -3078,9 +3160,9 @@ var DIRECTIVE_AREA = "transcript.directives";
 var DIRECTIVE_NAME = "cloud-file";
 var MAX_PATH = 4096;
 var REVEAL_TTL_MS = 3e4;
-var $reveal = atom7(null);
-var NO_OWNER2 = atom7(null);
-var NO_SESSION2 = atom7(null);
+var $reveal = atom8(null);
+var NO_OWNER2 = atom8(null);
+var NO_SESSION2 = atom8(null);
 function validPath(value) {
   return typeof value === "string" && value.length > 0 && value.length <= MAX_PATH && !/[\r\n\0]/.test(value) && (value.startsWith("/") || /^[A-Za-z]:[\\/]/.test(value));
 }
@@ -3115,10 +3197,10 @@ function FileCard({ attrs, source, streaming, sessionId }) {
   const path = typeof attrs.path === "string" ? attrs.path : "";
   const valid = validPath(path);
   const [connectionId, profile] = useScope();
-  const owner = useValue6(host9.state.focusedSessionOwner ?? NO_OWNER2);
-  const pin = { connectionId: useValue6(host9.state.connectionId), profile };
-  const otherAgent = Boolean(owner && ownerMismatch(owner, host9.state.connectionId.get(), host9.state.profile.get()));
-  const focus = host9.state;
+  const owner = useValue6(host10.state.focusedSessionOwner ?? NO_OWNER2);
+  const pin = { connectionId: useValue6(host10.state.connectionId), profile };
+  const otherAgent = Boolean(owner && ownerMismatch(owner, host10.state.connectionId.get(), host10.state.profile.get()));
+  const focus = host10.state;
   const focusedStored = useValue6(focus.focusedStoredSessionId ?? NO_SESSION2);
   const focusedRuntime = useValue6(focus.focusedSessionId ?? NO_SESSION2);
   const knowsFocus = Boolean(focus.focusedStoredSessionId || focus.focusedSessionId);
@@ -3159,7 +3241,7 @@ function FileCard({ attrs, source, streaming, sessionId }) {
   const facts = [S.cardIn(folder), entry.size !== null && !entry.is_dir ? humanSize(entry.size) : "", entry.mtime ? shortDate(entry.mtime) : ""].filter(Boolean).join(" \xB7 ");
   const reveal = (preview) => {
     $reveal.set({ pin, root, rootPath, entry, preview, at: Date.now() });
-    host9.navigate(PAGE_PATH);
+    host10.navigate(PAGE_PATH);
   };
   const save = !entry.is_dir && !entry.link_outside ? captureFor([connectionId, profile]) : null;
   return /* @__PURE__ */ jsxs8("div", { style: box, children: [
@@ -3287,8 +3369,8 @@ function registerAvailabilityGate(ctx, onChange) {
     void probe();
   };
   const unsubscribers = [
-    host10.state.profile.listen(onAgentChange),
-    host10.state.connectionId.listen(onAgentChange),
+    host11.state.profile.listen(onAgentChange),
+    host11.state.connectionId.listen(onAgentChange),
     $pickerOpen.listen((open) => {
       if (!open && known === false && !disposed) {
         pickerRemover?.();

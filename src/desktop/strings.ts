@@ -54,6 +54,20 @@ export const S = {
   cardFolderChanged: 'Cloud Files settings changed. Ask the agent for the file again.',
   copyPath: 'Copy path',
   download: 'Download',
+  cancelFolder: (name: string) => `Packing ${name}… Cancel`,
+  folderFailedToPack: (name: string, reason: string) => `${name} wasn't downloaded. ${reason}`,
+  folderTooLarge: (max: number) => `The folder is larger than ${mb(max)}, the most Cloud Files packs at once. Open it and download smaller folders.`,
+  folderTooMany: (max: number) => `The folder has more than ${max.toLocaleString()} items, the most Cloud Files packs at once. Open it and download smaller folders.`,
+  /** What the zip lacks, or '' when it is complete. */
+  folderLeftOut: (name: string, left: { refused: number; links: number; unreadable: number }) => {
+    const parts = [
+      left.refused && `${left.refused} that Hermes doesn't let anyone download (such as files with keys or passwords)`,
+      left.links && `${left.links} ${left.links === 1 ? 'link' : 'links'}`,
+      left.unreadable && `${left.unreadable} that couldn't be read`
+    ].filter(Boolean)
+    const n = left.refused + left.links + left.unreadable
+    return n ? `${name}.zip is missing ${n === 1 ? '1 item' : `${n} items`}: ${parts.join(', ')}.` : ''
+  },
   maxPerFile: (bytes: number) => `Up to ${mb(bytes)} per file`,
   emptyFolder: 'This folder is empty — drop files here or use Upload',
   emptyFolderPick: 'This folder is empty',
@@ -228,7 +242,15 @@ export const CODE_TEXT: Record<string, string> = {
   no_free_name: 'No free name is left for this file here. Rename it and try again.',
   chunk_too_large: "Part of the upload was too large for the agent's machine. Try again.",
   offset: 'The upload got out of step with the server. Try again.',
-  bad_upload_id: 'The upload is no longer valid. Try again.'
+  bad_upload_id: 'The upload is no longer valid. Try again.',
+  bad_archive_id: 'The download is no longer valid. Try again.',
+  archive_unsupported: 'This agent can’t pack folders. Download the files one at a time.',
+  archive_busy: 'Another folder is being packed. Try again in a moment.',
+  archive_too_large: 'The folder is too large to pack at once. Open it and download smaller folders.',
+  archive_too_many: 'The folder has too many items to pack at once. Open it and download smaller folders.',
+  archive_empty: 'Nothing in it can be downloaded.',
+  archive_timeout: 'Packing took too long. Open the folder and download smaller folders.',
+  archive_cancelled: 'The download was cancelled.'
 }
 
 /** /file and /file/save codes → plain sentences (the upload wording in CODE_TEXT doesn't fit an open file). */

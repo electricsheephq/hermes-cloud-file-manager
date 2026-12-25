@@ -25,6 +25,7 @@ import { DriveCrumbs, DriveList, ImportFailures, importStatus, useDriveBrowser, 
 import { Editor, openDoc, type SetDoc, type Doc, useLeaveGuard, useOpenDoc } from './editor'
 import { baseName, humanSize, isOpenable, joinPath, parentPath } from './format'
 import { AddToChat, AskAgent, canReference } from './chat'
+import { $folderJob, downloadFolder } from './folder-download'
 import { Preview } from './preview'
 import { codeText, S } from './strings'
 import { type AgentPin, type BatchSnapshot, type Destination, type Limits, summarize, UploadBatch, type UploadInput, type UploadItem } from './upload'
@@ -247,6 +248,8 @@ function Files({ profile, roots, doc, setDoc }: { profile: string; roots: RootsR
   }, [driveOn])
   const only = b.selected.size === 1 ? [...b.selected.values()][0] : undefined
   const save = only ? b.saveFor(only) : null
+  const folderSave = only ? b.folderSaveFor(only) : null
+  const packing = useValue($folderJob)
   const openFile = (entry: Entry) => {
     if (!b.root || (doc?.root === b.root.id && doc.path === entry.rel)) return
     const root = b.root
@@ -374,6 +377,11 @@ function Files({ profile, roots, doc, setDoc }: { profile: string; roots: RootsR
                 <AddToChat disabled={![...b.selected.values()].some(e => !e.link_outside)} entries={b.picked} pin={pin} />
                 <AskAgent disabled={![...b.selected.values()].some(e => !e.link_outside)} entries={b.picked} pin={pin} selectionSize={() => b.selected.size} />
                 {only && save && <ToolButton icon="cloud-download" label={S.download} onClick={() => void save(only.abs, only.name)} />}
+                {packing ? (
+                  <ToolButton icon="close" label={S.cancelFolder(packing.name)} onClick={packing.cancel} />
+                ) : (
+                  only && folderSave && b.root && <ToolButton icon="cloud-download" label={S.download} onClick={() => void downloadFolder(only, b.root!, folderSave)} />
+                )}
                 {only && isOpenable(only) && <ToolButton icon="go-to-file" label={S.open} onClick={() => openFile(only)} />}
               </>
             )}

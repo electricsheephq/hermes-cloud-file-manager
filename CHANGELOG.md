@@ -2,6 +2,17 @@
 
 All notable changes to this plugin are recorded here. Versions follow semantic versioning.
 
+## [0.9.0] - unreleased
+
+Both halves: the agent's gateway needs this version too, and one restart.
+
+### Added
+- **Download a folder** (#114): select one folder and choose **Download** to save it as a `.zip`.
+  - Files that Hermes refuses to download one by one, such as files with keys or passwords, stay out. So do links. Cloud
+    Files tells you how many items were left out and why.
+  - Up to 1 GB and 20,000 items. A larger folder is refused with a plain sentence before anything is packed.
+  - **Cancel** stops the packing. The temporary `.zip` on the agent's machine is always removed.
+
 ## [0.8.0] - 2026-11-11
 
 Desktop half only: the agent's side is unchanged, so there's no gateway update or restart.
