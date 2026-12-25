@@ -135,7 +135,8 @@ on the catalog entry, and switch on **Desktop** on the plugin's card.
 `https://github.com/electricsheephq/hermes-cloud-file-manager`) installs the same release as the command above.
 
 **Updating:** a catalog install offers **Update to …** on the plugin's card in **Capabilities → Plugins** when a new
-release is pinned. After an update, restart the agent's gateway and reopen Hermes.
+release is pinned. An install from this repository updates on the gateway machine with
+`hermes plugins update hermes-cloud-file-manager`. After an update, restart the agent's gateway and reopen Hermes.
 
 The sidebar row and the **+ → Cloud** entry only appear for agents that have the gateway half enabled, so
 installing the desktop half is harmless for your other agents.

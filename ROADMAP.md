@@ -1,13 +1,13 @@
 # Roadmap
 
-Latest release: **v0.8.0** (2026-11-11), which is also the version in the Hermes plugin catalog. Everything planned
-up to v0.8.0 has shipped; see [CHANGELOG.md](CHANGELOG.md).
+Latest release: **v0.9.0** (2026-12-25). The Hermes plugin catalog follows each release a little later. Everything planned
+up to v0.9.0 has shipped; see [CHANGELOG.md](CHANGELOG.md).
 
 **Status: frozen (2026-11-19).** No new features: only bug fixes, security fixes, Desktop CI, and work that keeps
 file access inside the agent's folders. This holds until the owner revises it.
 
 **Exception (2026-12-25):** downloading one selected folder as a `.zip` (#114), because a user asked for it. That was the
-trigger set for it under **Later**. Everything else stays frozen.
+trigger set for it under **Later**. It shipped in v0.9.0. Everything else stays frozen.
 
 Progress counts only **Now** and **Next**. Items in **Later** are parked on purpose: each has a trigger that brings it
 back.
@@ -21,7 +21,6 @@ back.
 
 ## Next
 
-- **Download a folder as a `.zip`** (#114), in v0.9.0.
 - Test dependencies: move jsdom to its current major version, as a separately tested change (#96, finding 9).
 - Send Hermes the two bug and security reports from #16: core file write routes with no denylist (and the
   undocumented `HERMES_DASHBOARD_FILES_ROOT`), and single-file uploads failing on sign-in gateways.
