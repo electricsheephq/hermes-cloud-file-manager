@@ -555,3 +555,32 @@ def test_an_older_hermes_without_the_rules_has_no_folder_download(client, fs, mo
     tree(fs[0], {"docs/a.txt": b"a"})
     assert get(client, "roots")["folder_download"] is False
     error(pack(client), "archive_unsupported")
+
+
+def test_the_protected_places_are_looked_up_once_for_each_pack(api, client, fs, monkeypatch):
+    files = hermes_rules()
+    if not hasattr(files, "_local_stores"):
+        pytest.skip("this Hermes looks its protected places up differently")
+    root, _ = fs
+    tree(root, {f"docs/{i}.txt": b"a" for i in range(30)} | {"docs/keys/id": b"k", "docs/.env": b"k"})
+    original, calls = files._local_stores, []
+
+    def counted():
+        calls.append(1)
+        found, dirs, homes = original()
+        return found, [*dirs, os.path.realpath(root / "docs/keys")], homes
+    monkeypatch.setattr(files, "_local_stores", counted)
+    before = dict(vars(files))
+    body = pack(client)
+    assert len(calls) == 1
+    assert sorted(names(body)) == sorted(["docs/", "docs/keys/", *(f"docs/{i}.txt" for i in range(30))])
+    assert body["left_out"]["refused"] == 2
+    assert dict(vars(files)) == before  # Hermes' own module is as it was
+    assert pack(client, archive_id=OTHER)["ok"] and len(calls) == 2  # the next pack looks again
+
+
+def test_a_hermes_built_differently_gets_the_full_check(api):
+    class Files:
+        @staticmethod
+        def _fs_regular_file(path): return path
+    assert api._with_known_stores(Files) is Files._fs_regular_file
