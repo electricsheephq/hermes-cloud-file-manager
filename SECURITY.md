@@ -32,12 +32,12 @@ Please include the plugin version, your Hermes and Hermes Desktop versions, how 
   - The file an upload finally writes is never a symlink, and a name taken by a symlink is refused rather than
     written through.
 - Uploads and Drive imports never overwrite, rename or delete an existing file. Two reserved name patterns are
-  the plugin's own temporary names: `.cfm-<32 lowercase hex>.part` (an upload, an editor save or a folder download in progress) and
-  `.cfm-<32 lowercase hex>.dir` (a Drive import in progress):
+  the plugin's own temporary names: `.cfm-<32 lowercase hex>.part` (an upload or editor save in progress) and
+  `.cfm-<32 lowercase hex>.dir` (a Drive import or a folder download in progress):
   - a file is never stored under either name, and Cloud Files never creates a folder with either name;
   - regular files with exactly the `.part` name that are older than 24 hours are removed from a folder when a new
     upload, Drive import or folder download starts there (this cleanup runs at most once an hour per folder);
-  - a `.dir` folder is removed when its import finishes or fails. One left behind by a gateway crash or a failed
+  - a `.dir` folder is removed when its import finishes or fails, or its folder download is over. One left behind by a gateway crash or a failed
     cleanup stays hidden until it is older than 24 hours; then the same cleanup removes it, with its contents. Only
     real folders with exactly that name are removed, never a link or a file with that name.
 - Uploads never overwrite. Only Save in the editor overwrites, only the file you opened, and only if it has not
@@ -47,7 +47,7 @@ Please include the plugin version, your Hermes and Hermes Desktop versions, how 
   Previews have no list of sensitive file names: any previewable file in a shown folder can be read, which is the
   same access the agent itself has. Files with more than one hard link are refused by both: another name could
   alias a protected Hermes-home file.
-- A folder download packs one folder into a temporary `.zip` that only the gateway's user can read:
+- A folder download packs one folder into a `.zip` in such a temporary folder, which only the gateway's user can read:
   - each file goes in only if Hermes itself would serve it as a single download, so files it refuses (credential files, a
     database in use) stay out. Where the plugin can't ask Hermes for those rules, there is no folder download at all:
     on Windows gateways, on a Hermes without them, and with `plugins.isolation: host`;

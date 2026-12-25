@@ -11,7 +11,7 @@ Both halves: the agent's gateway needs this version too, and one restart.
   - Files that Hermes refuses to download one by one, such as files with keys or passwords, stay out. So do links. Cloud
     Files tells you how many items were left out and why.
   - Up to 1 GB and 20,000 items. A larger folder is refused with a plain sentence before anything is packed.
-  - **Cancel** stops the packing. The temporary `.zip` on the agent's machine is always removed.
+  - **Cancel** stops the packing. The temporary `.zip` on the agent's machine is removed afterwards.
 
 ## [0.8.0] - 2026-11-11
 

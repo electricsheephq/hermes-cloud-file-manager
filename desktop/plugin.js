@@ -235,6 +235,8 @@ var CODE_TEXT = {
   bad_upload_id: "The upload is no longer valid. Try again.",
   bad_archive_id: "The download is no longer valid. Try again.",
   archive_unsupported: "This agent can\u2019t pack folders. Download the files one at a time.",
+  archive_link: "It is a link to another folder. Open it and download the folders inside.",
+  archive_no_space: "The agent's machine doesn't have enough free disk space for the zip.",
   archive_busy: "Another folder is being packed. Try again in a moment.",
   archive_too_large: "The folder is too large to pack at once. Open it and download smaller folders.",
   archive_too_many: "The folder has too many items to pack at once. Open it and download smaller folders.",
@@ -2193,25 +2195,29 @@ function DiffView({ diff, style }) {
 // src/desktop/folder-download.ts
 import { atom as atom5, host as host5 } from "@hermes/plugin-sdk";
 var ARCHIVE_TIMEOUT_MS = 27e4;
-var $folderJob = atom5(null);
+var $folderJobs = atom5({});
 var newId = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
 async function downloadFolder(entry, root, save) {
-  if ($folderJob.get()) return;
   const scope = scopeKey();
+  if ($folderJobs.get()[scope]) return;
   const id = newId();
   let cancelled = false;
   const discard = (saved) => scopeKey() === scope ? call("/archive/discard", { method: "POST", body: { archive_id: id, saved } }).then(() => {
   }, () => {
   }) : Promise.resolve();
+  const clear = () => {
+    const { [scope]: mine, ...others } = $folderJobs.get();
+    if (mine === job) $folderJobs.set(others);
+  };
   const job = {
     name: entry.name,
     cancel: () => {
       cancelled = true;
-      if ($folderJob.get() === job) $folderJob.set(null);
+      clear();
       void discard(false);
     }
   };
-  $folderJob.set(job);
+  $folderJobs.set({ ...$folderJobs.get(), [scope]: job });
   let archive;
   try {
     archive = await call("/archive", {
@@ -2223,7 +2229,7 @@ async function downloadFolder(entry, root, save) {
     if (!cancelled) host5.notify({ kind: "error", message: S.folderFailedToPack(entry.name, reason(error)) });
     return void discard(false);
   } finally {
-    if ($folderJob.get() === job) $folderJob.set(null);
+    clear();
   }
   if (cancelled) return discard(false);
   const left = S.folderLeftOut(entry.name, archive.left_out);
@@ -2239,7 +2245,7 @@ function reason(error) {
     if (error.code === "archive_too_large") return S.folderTooLarge(Number(error.body?.max_bytes));
     if (error.code === "archive_too_many") return S.folderTooMany(Number(error.body?.max_items));
   }
-  return errorText(error);
+  return transportText(error);
 }
 
 // src/desktop/preview.tsx
@@ -2566,7 +2572,7 @@ function Files({ profile, roots, doc, setDoc }) {
   const only = b.selected.size === 1 ? [...b.selected.values()][0] : void 0;
   const save = only ? b.saveFor(only) : null;
   const folderSave = only ? b.folderSaveFor(only) : null;
-  const packing = useValue4($folderJob);
+  const packing = useValue4($folderJobs)[scopeKey()];
   const openFile = (entry) => {
     if (!b.root || doc?.root === b.root.id && doc.path === entry.rel) return;
     const root = b.root;

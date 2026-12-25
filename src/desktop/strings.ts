@@ -245,6 +245,8 @@ export const CODE_TEXT: Record<string, string> = {
   bad_upload_id: 'The upload is no longer valid. Try again.',
   bad_archive_id: 'The download is no longer valid. Try again.',
   archive_unsupported: 'This agent can’t pack folders. Download the files one at a time.',
+  archive_link: 'It is a link to another folder. Open it and download the folders inside.',
+  archive_no_space: "The agent's machine doesn't have enough free disk space for the zip.",
   archive_busy: 'Another folder is being packed. Try again in a moment.',
   archive_too_large: 'The folder is too large to pack at once. Open it and download smaller folders.',
   archive_too_many: 'The folder has too many items to pack at once. Open it and download smaller folders.',

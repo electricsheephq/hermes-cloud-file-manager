@@ -20,7 +20,7 @@ def allow(api, monkeypatch):
     """Hermes' own download rules, replaced: regular files pass unless their name is in ``refused``."""
     refused = set()
 
-    def check(path):
+    def check(path, again=False):
         info = os.stat(path)
         return None if path.name in refused or not stat.S_ISREG(info.st_mode) else info
     monkeypatch.setattr(api, "_host_download", lambda: check)
@@ -101,7 +101,7 @@ def test_links_are_never_followed(client, fs, allow, tmp_path):
 
 @pytest.mark.parametrize("path, code", [
     ("", "bad_path"), (".", "bad_path"), ("..", "bad_path"), ("../outside", "bad_path"), ("/etc", "bad_path"),
-    ("missing", "not_a_dir"), ("a.txt", "not_a_dir"), ("link-out", "outside_root"), ("link-in", "is_link"),
+    ("missing", "not_a_dir"), ("a.txt", "not_a_dir"), ("link-out", "outside_root"), ("link-in", "archive_link"),
     ("link-out/dir", "outside_root")])
 def test_refused_folders(client, fs, allow, tmp_path, path, code):
     root, _ = fs
@@ -199,7 +199,7 @@ def test_too_large_and_too_many_are_refused_before_anything_is_written(api, clie
     assert body["max_items"] == 1
     monkeypatch.setattr(api, "ARCHIVE_MAX_ITEMS", 10)
     monkeypatch.setattr(api.shutil, "disk_usage", lambda path: type("U", (), {"free": 100})())
-    error(pack(client), "no_space")
+    error(pack(client), "archive_no_space")
     assert temps(root) == []
 
 
@@ -275,11 +275,12 @@ def test_discard_removes_a_finished_archive_and_unknown_ids_do_nothing(api, clie
 def test_a_failed_request_never_removes_a_file_it_did_not_create(api, client, fs, allow, monkeypatch):
     root, _ = fs
     tree(root, {"docs/a.txt": b"a"})
-    upload = post(client, "uploads/start", root="r0", path="new.bin", size=3)["upload_id"]
-    error(pack(client, archive_id=upload), "io_error")
+    (root / f".cfm-{ID}.dir").mkdir()
+    (root / f".cfm-{ID}.dir/theirs").write_bytes(b"x")
+    error(pack(client), "io_error")
     monkeypatch.setattr(api, "ARCHIVE_MAX_ITEMS", 0)
-    error(pack(client, archive_id=upload), "archive_too_many")
-    assert [p.name for p in temps(root)] == [f".cfm-{upload}.part"]
+    error(pack(client), "archive_too_many")
+    assert (root / f".cfm-{ID}.dir/theirs").exists()
 
 
 def test_the_parent_swapped_during_the_scan_gets_no_file(api, client, fs, allow, monkeypatch, tmp_path):
@@ -333,6 +334,60 @@ def test_a_folder_name_unsafe_in_a_zip_is_refused(client, fs, allow, name):
     assert names(pack(client, "Q3:Q4", OTHER)) == ["Q3:Q4/", "Q3:Q4/a.txt"]
 
 
+@pytest.mark.parametrize("folder, zipped", [
+    ("docs", "docs.zip"), (".env", "env.zip"), ("...", "folder.zip"), ("é" * 120, "é" * 100 + ".zip"), ("v1.2", "v1.2.zip")])
+def test_the_zip_is_named_after_the_folder(client, fs, allow, folder, zipped):
+    tree(fs[0], {f"{folder}/a.txt": b"a"})
+    body = pack(client, folder)
+    assert body["name"] == zipped == os.path.basename(body["abs"])
+    assert stat.S_IMODE(os.stat(os.path.dirname(body["abs"])).st_mode) == 0o700
+
+
+def test_a_place_hermes_serves_nothing_from_is_said_before_packing(api, client, fs, monkeypatch):
+    root, _ = fs
+    tree(root, {"docs/a.txt": b"a"})
+    monkeypatch.setattr(api, "_host_download",
+                        lambda: lambda path, again=False: None if path.suffix == ".zip" else os.stat(path))
+    monkeypatch.setattr(api, "_archive_write", lambda *a: pytest.fail("must not pack"))
+    error(pack(client), "archive_unsupported")
+    assert temps(root) == []
+
+
+def test_a_database_that_comes_into_use_after_the_scan_stays_out(api, client, fs, monkeypatch):
+    root, _ = fs
+    tree(root, {"docs/a.txt": b"a", "docs/b.db": b"b"})
+    monkeypatch.setattr(api, "_host_download",
+                        lambda: lambda path, again=False: None if again and path.name == "b.db" else os.stat(path))
+    body = pack(client)
+    assert names(body) == ["docs/", "docs/a.txt"] and body["left_out"]["refused"] == 1
+
+
+def test_spare_disk_space_and_the_sweep(api, client, fs, allow, monkeypatch):
+    root, _ = fs
+    tree(root, {"docs/a.txt": b"a"})
+    stale = root / f".cfm-{OTHER}.dir"
+    stale.mkdir()
+    os.utime(stale, (0, 0))
+    free = api.ARCHIVE_SPARE_BYTES
+    monkeypatch.setattr(api.shutil, "disk_usage", lambda path: type("U", (), {"free": free})())
+    error(pack(client), "archive_no_space")
+    assert stale.exists()
+    free += 1
+    assert pack(client)["ok"] and not stale.exists()
+
+
+def test_without_a_timer_thread_nothing_stays(api, client, fs, allow, monkeypatch):
+    tree(fs[0], {"docs/a.txt": b"a"})
+
+    class NoThread:
+        def __init__(self, *args): pass
+        def start(self): raise RuntimeError("can't start new thread")
+        def cancel(self): pass
+    monkeypatch.setattr(api, "Timer", NoThread)
+    error(pack(client), "archive_busy")
+    assert temps(fs[0]) == [] and api._ARCHIVES == {}
+
+
 @pytest.mark.parametrize("saved", [True, False])
 def test_an_archive_goes_away_by_itself(api, client, fs, allow, monkeypatch, saved):
     root, _ = fs
@@ -381,7 +436,7 @@ def test_without_hermes_rules_there_is_no_folder_download(api, client, fs, monke
     monkeypatch.setattr(api, "_host_download", lambda: None)
     assert get(client, "roots")["folder_download"] is False
     error(pack(client), "archive_unsupported")
-    monkeypatch.setattr(api, "_host_download", lambda: (lambda path: None))
+    monkeypatch.setattr(api, "_host_download", lambda: (lambda path, again=False: None))
     assert get(client, "roots")["folder_download"] is True
 
 
@@ -418,9 +473,24 @@ def test_the_zip_holds_exactly_what_hermes_serves_one_by_one(api, client, fs, mo
     # Hermes also serves the finished archive itself, where it lies.
     answer = hermes.get("/api/fs/download", params={"path": body["abs"]})
     assert answer.status_code == 200 and len(answer.content) == body["size"]
+    # Desktop and the browser offer the save under the name in this header, not under the suggested one.
+    assert 'filename="docs.zip"' in answer.headers["content-disposition"]
 
     def in_use(path):
         if path.name == "idle.db":
             raise files.HTTPException(status_code=409, detail="in use")
     monkeypatch.setattr(files, "_refuse_live_database", in_use)
     assert "docs/idle.db" not in names(pack(client, archive_id=OTHER))
+
+
+def test_a_hosted_boundary_keeps_files_out(api, client, fs, monkeypatch):
+    files = pytest.importorskip("hermes_cli.web_routers.files")
+    root, _ = fs
+    tree(root, {"docs/a.txt": b"a", "docs/b.txt": b"b"})
+
+    def guard(path, request=None):
+        if path.name == "b.txt":
+            raise files.HTTPException(status_code=403, detail="outside")
+    monkeypatch.setattr(files, "_hosted_fs_read_guard", guard)
+    body = pack(client)
+    assert names(body) == ["docs/", "docs/a.txt"] and body["left_out"]["refused"] == 1

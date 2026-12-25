@@ -1161,9 +1161,11 @@ class ArchiveDiscard(BaseModel):
 def _host_download():
     """Hermes' own rules for downloading one file, as ``check(path)``: the file's stat when Hermes would serve it,
     None when it refuses (credential files and folders, a database in use, a path outside a hosted boundary).
+    ``check(path, again=True)`` repeats only what can change for the same file, a database coming into use: the full
+    check gets slow on a machine with many Hermes profiles.
     None instead of a function when this Hermes or system can't answer: then folders have no download at all, never
     one with looser rules than a single file has."""
-    if not (os.open in os.supports_dir_fd and os.scandir in os.supports_fd
+    if not ({os.open, os.mkdir} <= os.supports_dir_fd and os.scandir in os.supports_fd
             and hasattr(os, "O_NOFOLLOW") and hasattr(os, "O_DIRECTORY")):
         return None
     try:  # In Hermes' separate plugin process (plugins.isolation: host) the databases the gateway has open are unknown.
@@ -1178,8 +1180,11 @@ def _host_download():
     except (ImportError, AttributeError):
         return None
 
-    def check(path):
+    def check(path, again=False):
         try:
+            if again:
+                live(path)
+                return True
             guard(path, None)
             info = regular(path)[1]
             live(path)
@@ -1290,6 +1295,13 @@ def _archive_too_large():
     raise GuardError("archive_too_large", "The folder is too large to download at once.", max_bytes=ARCHIVE_MAX_BYTES)
 
 
+def _archive_name(folder):
+    """The zip's file name. Hermes offers the save under the served file's own name, so it has to be the real one. A
+    leading dot goes: the zip would be hidden on the user's computer, and Hermes refuses names like ``.env.zip``."""
+    stem = folder.name.lstrip(".").encode("utf-8")[:200].decode("utf-8", errors="ignore")
+    return f"{stem or 'folder'}.zip"
+
+
 def _archive_info(name, info=None):
     try:
         when = time.localtime(info.st_mtime if info else time.time())[:6]
@@ -1322,7 +1334,7 @@ def _archive_write(out, folder, base, plan, check, stop):
                 for name, planned in files[parts]:
                     stop()
                     # Asked again right before the read: a database may have come into use since the scan.
-                    if check(folder.joinpath(*parts, name)) is None:
+                    if check(folder.joinpath(*parts, name), again=True) is None:
                         left_out["refused"] += 1
                         continue
                     try:
@@ -1361,10 +1373,7 @@ def _archive_drop(archive_id):
         job["timer"].cancel()
     if job["temp"] is None:  # nothing written yet
         return
-    try:
-        os.unlink(job["temp"])
-    except OSError:  # already gone; anything else is left to the sweep of stale temporary files
-        pass
+    shutil.rmtree(job["temp"], ignore_errors=True)  # what can't go now is left to the sweep of stale temporary folders
 
 
 def _archive_later(archive_id, seconds):
@@ -1382,15 +1391,18 @@ def _archive_later(archive_id, seconds):
 @router.post("/archive")
 @_protocol
 def archive_folder(body: Archive):
-    """Pack one folder into a temporary zip beside it and answer its path, for Desktop's own file download. Nothing
-    is written until the whole folder has been checked, and the zip goes away on failure, on /archive/discard or by timer."""
+    """Pack one folder into a zip in a temporary folder beside it and answer its path, for Desktop's own file download.
+    Nothing is written until the whole folder has been checked, and the temporary folder goes away on failure, on
+    /archive/discard or by timer."""
     if not UPLOAD_RE.fullmatch(body.archive_id):
         raise GuardError("bad_archive_id", "The download identifier is invalid.")
     root, _ = _request_root(body.root, body.root_path)
     check = _host_download()
     if check is None:
         raise GuardError("archive_unsupported", "This agent can't download folders.")
-    folder = _resolve(root, body.path, for_write=True)  # for_write: a folder that is itself a link is refused
+    folder = _resolve(root, body.path, for_write=False)
+    if folder != root.path and folder.is_symlink():
+        raise GuardError("archive_link", "A link to a folder can't be downloaded.")
     if folder == root.path or _zip_unsafe(folder.name):
         raise GuardError("bad_path", "Select one folder inside the shown folder.")
     if not folder.is_dir():
@@ -1400,7 +1412,7 @@ def archive_folder(body: Archive):
         raise GuardError("archive_busy", "Another folder is being packed. Try again in a moment.")
     base, stopped, done = None, Event(), False
     deadline = time.monotonic() + ARCHIVE_SECONDS
-    temp = folder.parent / f".cfm-{body.archive_id}.part"
+    temp = folder.parent / f".cfm-{body.archive_id}.dir" / _archive_name(folder)
 
     def stop():
         if stopped.is_set():
@@ -1418,25 +1430,32 @@ def archive_folder(body: Archive):
     try:
         base = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | _ARCHIVE_FLAGS)
         # The path was checked before it was opened: check it again and make sure both mean the same folder.
-        if not _same(os.fstat(base), os.stat(_resolve(root, body.path, for_write=True))):
+        if not _same(os.fstat(base), os.stat(_resolve(root, body.path, for_write=False), follow_symlinks=False)):
             raise GuardError("changed", "The folder changed while opening.")
         plan = _archive_scan(root, folder, base, check, stop)
         if not plan[1] and any(plan[2].values()):
             raise GuardError("archive_empty", "Nothing in this folder can be downloaded.", left_out=plan[2])
         if shutil.disk_usage(folder.parent).free < plan[3] + ARCHIVE_SPARE_BYTES:
-            raise GuardError(*_NO_SPACE)
+            raise GuardError("archive_no_space", "The agent's machine doesn't have enough free disk space for the zip.")
         # The scan may have taken minutes: hold the parent folder and check it again before writing beside the folder.
         parent = os.open(folder.parent, os.O_RDONLY | os.O_DIRECTORY)
         try:
             if not _same(os.fstat(parent), os.stat(_resolve(root, _rel(root, folder.parent), for_write=False))):
                 raise GuardError("changed", "The folder changed while packing.")
             _sweep(folder.parent)
-            out = os.open(temp.name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _ARCHIVE_FLAGS, 0o600, dir_fd=parent)
+            os.mkdir(temp.parent.name, 0o700, dir_fd=parent)
+            with _ARCHIVES_LOCK:
+                _ARCHIVES[body.archive_id]["temp"] = temp.parent  # from here on it is ours to remove
+            box = _open_folder(parent, [temp.parent.name])
         finally:
             os.close(parent)
-        with _ARCHIVES_LOCK:
-            _ARCHIVES[body.archive_id]["temp"] = temp  # from here on it is ours to remove
+        try:
+            out = os.open(temp.name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _ARCHIVE_FLAGS, 0o600, dir_fd=box)
+        finally:
+            os.close(box)
         with os.fdopen(out, "wb") as handle:
+            if check(temp) is None:  # Hermes wouldn't hand out the zip from here: say so before packing
+                raise GuardError("archive_unsupported", "This agent can't download folders from here.")
             count = _archive_write(handle, folder, base, plan, check, stop)
         stop()
         size = os.lstat(temp).st_size
@@ -1444,12 +1463,19 @@ def archive_folder(body: Archive):
     finally:
         if base is not None:
             os.close(base)
-        if done:
-            _archive_later(body.archive_id, ARCHIVE_KEEP_SECONDS)
-        else:
+        try:
+            if done:
+                _archive_later(body.archive_id, ARCHIVE_KEEP_SECONDS)
+            else:
+                _archive_drop(body.archive_id)
+        except RuntimeError:  # no thread for the timer: rather no zip than one that stays
+            with _ARCHIVES_LOCK:
+                _ARCHIVES[body.archive_id]["timer"] = None
             _archive_drop(body.archive_id)
-        _ARCHIVE_SLOT.release()
-    return {"ok": True, "archive_id": body.archive_id, "abs": str(temp), "name": f"{folder.name}.zip", "size": size,
+            raise GuardError("archive_busy", "The agent's machine is too busy. Try again in a moment.")
+        finally:
+            _ARCHIVE_SLOT.release()
+    return {"ok": True, "archive_id": body.archive_id, "abs": str(temp), "name": temp.name, "size": size,
             "files": count, "left_out": plan[2]}
 
 

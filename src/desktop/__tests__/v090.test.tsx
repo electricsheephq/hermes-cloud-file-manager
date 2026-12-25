@@ -4,7 +4,7 @@ import { act, fireEvent, render, screen } from '@testing-library/react'
 import { createTestContext, host, resetHost, resetQueryCache, setDownloadCapture } from './sdk-mock'
 import { fakeBackend, ROOTS } from './fake-backend'
 import { $available, $driveAvailable, bindContext } from '../api'
-import { $folderJob } from '../folder-download'
+import { $folderJobs } from '../folder-download'
 import { $batch, CloudFilesPage } from '../page'
 import { S } from '../strings'
 
@@ -12,7 +12,7 @@ const flush = async (rounds = 10) => {
   for (let i = 0; i < rounds; i++) await act(() => new Promise(resolve => setTimeout(resolve, 0)))
 }
 const NONE = { refused: 0, links: 0, unreadable: 0 }
-const packed = (left_out = NONE) => ({ ok: true, abs: '/home/agent/.cfm-1.part', name: 'docs.zip', size: 9, files: 1, left_out })
+const packed = (left_out = NONE) => ({ ok: true, abs: '/home/agent/.cfm-1.dir/docs.zip', name: 'docs.zip', size: 9, files: 1, left_out })
 const button = () => screen.queryByRole('button', { name: 'Download' })
 const cancelButton = () => screen.queryByRole('button', { name: S.cancelFolder('docs') })
 let save: ReturnType<typeof vi.fn>
@@ -27,7 +27,7 @@ const select = async (name = 'docs') => fireEvent.click(await screen.findByText(
 
 beforeEach(() => {
   resetQueryCache(); resetHost()
-  $available.set(true); $driveAvailable.set(null); $batch.set(null); $folderJob.set(null)
+  $available.set(true); $driveAvailable.set(null); $batch.set(null); $folderJobs.set({})
   save = vi.fn(async () => undefined)
   setDownloadCapture(() => save as any)
   vi.spyOn(host, 'notify')
@@ -41,7 +41,7 @@ describe('Download a folder', () => {
     fireEvent.click(button()!); await flush()
     const [body] = sent('/archive')
     expect(body).toEqual({ root: 'home', root_path: '/home/agent', path: 'docs', archive_id: expect.stringMatching(/^[0-9a-f]{32}$/) })
-    expect(save).toHaveBeenCalledExactlyOnceWith('/home/agent/.cfm-1.part', 'docs.zip')
+    expect(save).toHaveBeenCalledExactlyOnceWith('/home/agent/.cfm-1.dir/docs.zip', 'docs.zip')
     expect(sent('/archive/discard')).toEqual([{ archive_id: body.archive_id, saved: true }])
     expect(host.notify).not.toHaveBeenCalled()
     expect(button()).not.toBeNull()
@@ -116,6 +116,28 @@ describe('Download a folder', () => {
     view.unmount()
     render(<CloudFilesPage />); await flush()
     expect(cancelButton()).not.toBeNull()
+  })
+
+  it('each agent has its own job: Cancel shows only on the agent that packs, and the other one can download', async () => {
+    const { calls } = page({ '/archive': () => new Promise(() => {}) })
+    await select()
+    fireEvent.click(button()!); await flush()
+    act(() => host.state.profile.set('other')); await flush()
+    expect(cancelButton()).toBeNull()
+    await select()
+    fireEvent.click(button()!); await flush()
+    expect(calls.filter(c => c.path === '/archive').map(c => c.profile)).toEqual(['default', 'other'])
+    act(() => host.state.profile.set('default')); await flush()
+    fireEvent.click(cancelButton()!); await flush()
+    expect(calls.filter(c => c.path === '/archive/discard').map(c => c.profile)).toEqual(['default'])
+    expect(Object.keys($folderJobs.get())).toHaveLength(1)
+  })
+
+  it('a transport error reads without the IPC wrapper', async () => {
+    page({ '/archive': () => { throw new Error("Error invoking remote method 'hermes:api': Error: 504: timed out") } })
+    await select()
+    fireEvent.click(button()!); await flush()
+    expect(host.notify).toHaveBeenCalledExactlyOnceWith({ kind: 'error', message: S.folderFailedToPack('docs', '504: timed out') })
   })
 
   it('after an agent switch the save still belongs to the first agent, and the other one is asked nothing', async () => {

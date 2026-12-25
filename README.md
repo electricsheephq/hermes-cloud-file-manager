@@ -289,8 +289,8 @@ Without Desktop, set them under `plugins.entries.hermes-cloud-file-manager.setti
   plugin only offers it for files the list shows: files inside the shown folders, never from the agent's Hermes
   home except a working folder inside it, as above. Hermes's own checks still apply: for example, it refuses
   credential files.
-- **Downloading a folder** makes a temporary `.zip` next to that folder, under the plugin's reserved name, and saves it
-  through the same Hermes download. A file that Hermes would refuse to download by itself stays out of the `.zip`, links
+- **Downloading a folder** makes a `.zip` in a temporary folder next to that folder, under the plugin's reserved name,
+  so the agent needs to be able to write there. It is saved through the same Hermes download. A file that Hermes would refuse to download by itself stays out of the `.zip`, links
   are never followed, and Cloud Files tells you when something was left out. The temporary `.zip` is removed when packing
   fails or is cancelled, about two minutes after the save, and after 30 minutes at the latest. If the gateway stops in
   between, or the folder around it is moved, the cleanup of stale temporary files described above removes it.
@@ -301,8 +301,9 @@ Found a security problem? See [SECURITY.md](SECURITY.md).
 
 - No built-in rename or move, and it never deletes your files. **Ask agent…** drafts that request for the agent, or use a shell.
 - Download saves one file, or one folder as a `.zip`, at a time. A folder can hold up to 1 GB and 20,000 items; Cloud Files
-  says so before packing a larger one. Folder download needs 0.9.0 or newer on the agent's side too, and a gateway on
-  Linux or macOS. Google Drive files can't be downloaded. Download works in every
+  says so before packing a larger one. Packing stops after four minutes, which many thousands of files on a slow machine
+  can reach. Folder download needs 0.9.0 or newer on the agent's side too. It isn't offered on Windows gateways, with
+  `plugins.isolation: host`, or on a Hermes that doesn't let the plugin ask for its download rules. Google Drive files can't be downloaded. Download works in every
   Hermes Desktop this plugin supports (v0.21.5 or newer) and in evaOS Desktop 2026.10.6 or newer; a build without
   it simply doesn't show it.
 - Previews show the first 1 MB of a code or data file, and images and PDFs up to 10 MB; use **Download** for
