@@ -14,7 +14,7 @@ import { atom, host } from "@hermes/plugin-sdk";
 // src/desktop/strings.ts
 var machineOf = (profile) => profile && profile !== "default" ? `${profile}'s machine` : "the agent's machine";
 var agentName = (profile) => profile && profile !== "default" ? profile : "the agent";
-var mb = (bytes) => `${Math.max(1, Math.round(bytes / (1024 * 1024)))} MB`;
+var mb = (bytes) => bytes >= 1024 ** 3 && bytes % 1024 ** 3 === 0 ? `${bytes / 1024 ** 3} GB` : `${Math.max(1, Math.round(bytes / (1024 * 1024)))} MB`;
 var S = {
   title: "Cloud Files",
   navLabel: "Cloud Files",

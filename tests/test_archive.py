@@ -483,6 +483,34 @@ def test_the_zip_holds_exactly_what_hermes_serves_one_by_one(api, client, fs, mo
     assert "docs/idle.db" not in names(pack(client, archive_id=OTHER))
 
 
+def test_a_save_that_gets_no_timer_keeps_the_first_one(api, client, fs, allow, monkeypatch):
+    tree(fs[0], {"docs/a.txt": b"a"})
+    body = pack(client)
+    first = api._ARCHIVES[body["archive_id"]]["timer"]
+
+    class NoThread:
+        def __init__(self, *args): pass
+        def start(self): raise RuntimeError("can't start new thread")
+    monkeypatch.setattr(api, "Timer", NoThread)
+    assert post(client, "archive/discard", archive_id=body["archive_id"], saved=True)["ok"]
+    assert api._ARCHIVES[body["archive_id"]]["timer"] is first and first.is_alive()
+    first.function(*first.args)
+    first.cancel()
+    assert temps(fs[0]) == []
+
+
+def test_the_second_check_still_refuses_a_database_in_use(api, fs, monkeypatch):
+    files = pytest.importorskip("hermes_cli.web_routers.files")
+    tree(fs[0], {"b.db": b"b"})
+    path = fs[0] / "b.db"
+    assert api._host_download()(path, again=True)
+
+    def live(*args, **kwargs):
+        raise files.HTTPException(status_code=409, detail="in use")
+    monkeypatch.setattr(files, "_refuse_live_database", live)
+    assert api._host_download()(path, again=True) is None
+
+
 def test_a_hosted_boundary_keeps_files_out(api, client, fs, monkeypatch):
     files = pytest.importorskip("hermes_cli.web_routers.files")
     root, _ = fs

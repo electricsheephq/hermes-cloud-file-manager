@@ -1381,11 +1381,12 @@ def _archive_later(archive_id, seconds):
         job = _ARCHIVES.get(archive_id)
         if job is None:
             return
+        timer = Timer(seconds, _archive_drop, [archive_id])
+        timer.daemon = True
+        timer.start()  # RuntimeError when no thread is left: an earlier timer then stays in charge
         if job["timer"] is not None:
             job["timer"].cancel()
-        job["timer"] = Timer(seconds, _archive_drop, [archive_id])
-        job["timer"].daemon = True
-        job["timer"].start()
+        job["timer"] = timer
 
 
 @router.post("/archive")
@@ -1469,8 +1470,6 @@ def archive_folder(body: Archive):
             else:
                 _archive_drop(body.archive_id)
         except RuntimeError:  # no thread for the timer: rather no zip than one that stays
-            with _ARCHIVES_LOCK:
-                _ARCHIVES[body.archive_id]["timer"] = None
             _archive_drop(body.archive_id)
             raise GuardError("archive_busy", "The agent's machine is too busy. Try again in a moment.")
         finally:
@@ -1490,7 +1489,10 @@ def archive_discard(body: ArchiveDiscard):
             job["stop"].set()
     if job is not None and not packing:  # while packing, the request itself cleans up
         if body.saved:
-            _archive_later(body.archive_id, ARCHIVE_SAVED_SECONDS)
+            try:
+                _archive_later(body.archive_id, ARCHIVE_SAVED_SECONDS)
+            except RuntimeError:  # the timer set after packing still removes it
+                pass
         else:
             _archive_drop(body.archive_id)
     return {"ok": True}

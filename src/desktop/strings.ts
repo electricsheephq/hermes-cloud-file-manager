@@ -4,7 +4,7 @@
 export const machineOf = (profile: string) => (profile && profile !== 'default' ? `${profile}'s machine` : "the agent's machine")
 const agentName = (profile: string) => (profile && profile !== 'default' ? profile : 'the agent')
 
-const mb = (bytes: number) => `${Math.max(1, Math.round(bytes / (1024 * 1024)))} MB`
+const mb = (bytes: number) => bytes >= 1024 ** 3 && bytes % 1024 ** 3 === 0 ? `${bytes / 1024 ** 3} GB` : `${Math.max(1, Math.round(bytes / (1024 * 1024)))} MB`
 
 export const S = {
   title: 'Cloud Files',
