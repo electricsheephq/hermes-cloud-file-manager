@@ -1,10 +1,13 @@
 # Roadmap
 
-Latest release: **v0.8.0** (2026-11-11), which is also the version in the Hermes plugin catalog. Everything planned
-up to v0.8.0 has shipped; see [CHANGELOG.md](CHANGELOG.md).
+Latest release: **v0.9.0** (2026-12-25). The Hermes plugin catalog follows each release a little later. Everything planned
+up to v0.9.0 has shipped; see [CHANGELOG.md](CHANGELOG.md).
 
 **Status: frozen (2026-11-19).** No new features: only bug fixes, security fixes, Desktop CI, and work that keeps
 file access inside the agent's folders. This holds until the owner revises it.
+
+**Exception (2026-12-25):** downloading one selected folder as a `.zip` (#114), because a user asked for it. That was the
+trigger set for it under **Later**. It shipped in v0.9.0. Everything else stays frozen.
 
 Progress counts only **Now** and **Next**. Items in **Later** are parked on purpose: each has a trigger that brings it
 back.
@@ -31,7 +34,6 @@ None of these starts while the plugin is frozen. Each stays parked until the fre
 - **The two SDK requests in #16** (the chat box's session for attach-menu plugins, and upload progress on plugin
   REST calls). Trigger: the freeze lifts, or a fix needs one. The session one would let #55 be fixed.
 - **Localization.** Trigger: a user needs a language other than English.
-- **Download a folder as a zip.** Trigger: someone asks for it, or a support case needs it.
 - **Built-in rename and move, never overwriting.** Since v0.8.0, **Ask agent…** drafts these requests for the agent.
   Trigger: an observed task where that falls short.
 - **Trash with restore.** Trigger: an owner decision, because it changes the "never deletes your files" promise.

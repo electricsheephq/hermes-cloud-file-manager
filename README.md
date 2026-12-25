@@ -46,6 +46,7 @@ machine, not yours. Cloud File Manager puts that machine's files one click away 
   few seconds). Files the agent adds or changes are marked **New** or **Updated** since you opened the folder (in a
   folder too big to load at once, only updates to files already listed).
 - **Download** one file to your computer: select it and choose **Download**, or use **Download** while viewing it.
+  Select one folder and **Download** saves it as a `.zip`.
   The file list also works from the keyboard: arrow keys, Home and End, Page Up and Page Down, Enter to open,
   Space to select, and Alt+Up for the parent folder.
 - **Open and edit** Markdown and text files: view first, edit on purpose, review the changes, then save.
@@ -134,7 +135,8 @@ on the catalog entry, and switch on **Desktop** on the plugin's card.
 `https://github.com/electricsheephq/hermes-cloud-file-manager`) installs the same release as the command above.
 
 **Updating:** a catalog install offers **Update to …** on the plugin's card in **Capabilities → Plugins** when a new
-release is pinned. After an update, restart the agent's gateway and reopen Hermes.
+release is pinned. An install from this repository updates on the gateway machine with
+`hermes plugins update hermes-cloud-file-manager`. After an update, restart the agent's gateway and reopen Hermes.
 
 The sidebar row and the **+ → Cloud** entry only appear for agents that have the gateway half enabled, so
 installing the desktop half is harmless for your other agents.
@@ -274,7 +276,8 @@ Without Desktop, set them under `plugins.entries.hermes-cloud-file-manager.setti
     are hidden and refused.
 - Uploads never overwrite, rename or delete existing files. There is no delete action: it never deletes your files. (Stale temporary
   files and folders with the plugin's reserved `.cfm-…part` and `.cfm-…dir` names are cleaned up once they are
-  more than 24 hours old, the next time an upload or Drive import starts in that folder; at most once an hour per folder.)
+  more than 24 hours old, the next time an upload or a Drive import starts in the folder they are in, or a folder right
+  inside it is downloaded; at most once an hour per folder.)
 - Only Save in the editor overwrites, only the file you opened, and only if it has not changed since you opened
   it. See [SECURITY.md](SECURITY.md) for the accepted race with writers outside this process.
 - Everyone who can use the agent can see its files — the same access the agent itself has. That includes
@@ -288,13 +291,22 @@ Without Desktop, set them under `plugins.entries.hermes-cloud-file-manager.setti
   plugin only offers it for files the list shows: files inside the shown folders, never from the agent's Hermes
   home except a working folder inside it, as above. Hermes's own checks still apply: for example, it refuses
   credential files.
+- **Downloading a folder** makes a `.zip` in a temporary folder next to that folder, under the plugin's reserved name,
+  so the agent needs to be able to write there. It is saved through the same Hermes download. A file that Hermes would
+  refuse to download by itself stays out of the `.zip`, links are never followed, and Cloud Files tells you when something
+  was left out. The temporary `.zip` is removed when packing fails or is cancelled, about two minutes after the save, and
+  otherwise after 30 minutes. If that isn't possible, because the gateway stopped, the surrounding folder was moved or the
+  file system refused, it stays, hidden in Cloud Files, until the cleanup of stale temporary files described above.
 
 Found a security problem? See [SECURITY.md](SECURITY.md).
 
 ## Limits in this version
 
 - No built-in rename or move, and it never deletes your files. **Ask agent…** drafts that request for the agent, or use a shell.
-- Download saves one file at a time. Folders and Google Drive files can't be downloaded. It works in every
+- Download saves one file, or one folder as a `.zip`, at a time. A folder can hold up to 1 GB and 20,000 items; Cloud Files
+  says so before packing a larger one. Packing stops after four minutes, which many thousands of files on a slow machine
+  can reach. Folder download needs 0.9.0 or newer on the agent's side too. It isn't offered on Windows gateways, with
+  `plugins.isolation: host`, or on a Hermes that doesn't let the plugin ask for its download rules. Google Drive files can't be downloaded. Download works in every
   Hermes Desktop this plugin supports (v0.21.5 or newer) and in evaOS Desktop 2026.10.6 or newer; a build without
   it simply doesn't show it.
 - Previews show the first 1 MB of a code or data file, and images and PDFs up to 10 MB; use **Download** for

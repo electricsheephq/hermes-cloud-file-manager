@@ -27,6 +27,8 @@ export interface RootsResponse {
   max_file_bytes: number
   chunk_bytes: number
   highlights?: string[]
+  /** The gateway can pack a folder for Download (0.9.0 or newer, and a Hermes whose download rules it can ask). */
+  folder_download?: boolean
   code?: string
   message?: string
 }
