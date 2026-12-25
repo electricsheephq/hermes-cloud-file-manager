@@ -1467,6 +1467,9 @@ def archive_folder(body: Archive):
         try:
             if done:
                 _archive_later(body.archive_id, ARCHIVE_KEEP_SECONDS)
+                if stopped.is_set():  # cancelled after the last check, while no timer showed that packing was over
+                    _archive_drop(body.archive_id)
+                    raise GuardError("archive_cancelled", "The download was cancelled.")
             else:
                 _archive_drop(body.archive_id)
         except RuntimeError:  # no thread for the timer: rather no zip than one that stays

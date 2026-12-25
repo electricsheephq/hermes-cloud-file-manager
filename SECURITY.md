@@ -36,10 +36,11 @@ Please include the plugin version, your Hermes and Hermes Desktop versions, how 
   `.cfm-<32 lowercase hex>.dir` (a Drive import or a folder download in progress):
   - a file is never stored under either name, and Cloud Files never creates a folder with either name;
   - regular files with exactly the `.part` name that are older than 24 hours are removed from a folder when a new
-    upload, Drive import or folder download starts there (this cleanup runs at most once an hour per folder);
-  - a `.dir` folder is removed when its import finishes or fails, or its folder download is over. One left behind by a gateway crash or a failed
-    cleanup stays hidden until it is older than 24 hours; then the same cleanup removes it, with its contents. Only
-    real folders with exactly that name are removed, never a link or a file with that name.
+    upload or Drive import starts there, or a folder right inside it is downloaded (this cleanup runs at most once an
+    hour per folder);
+  - a `.dir` folder is removed when its import finishes or fails, or its folder download is over. One left behind by a
+    gateway crash or a failed cleanup stays hidden until it is older than 24 hours; then the same cleanup removes it,
+    with its contents. Only real folders with exactly that name are removed, never a link or a file with that name.
 - Uploads never overwrite. Only Save in the editor overwrites, only the file you opened, and only if it has not
   changed since you opened it. Editor reads and saves accept only regular `.md`, `.markdown` and `.txt` files up
   to 1 MiB. Read-only previews (`GET /file/preview`) accept regular image, PDF and code/data files by extension:
@@ -56,8 +57,9 @@ Please include the plugin version, your Hermes and Hermes Desktop versions, how 
   - the Hermes home stays out, as everywhere else;
   - like a single download, and unlike previews and the editor, it includes files with more than one hard link;
   - nothing is written before the whole folder has been checked against the limits (1 GB, 20,000 items, free disk space).
-    The `.zip` is removed on failure or cancel, about two minutes after the save, and otherwise after 30 minutes. Only
-    a gateway that stops in between, or a parent folder that is moved, leaves it for the 24-hour cleanup above.
+    The `.zip` is removed on failure or cancel, about two minutes after the save, and otherwise after 30 minutes. If that
+    fails (the gateway stopped, the parent folder was moved, the file system refused), it stays until the 24-hour
+    cleanup above runs in the folder it is in.
 - Accepted race: a writer outside this process (for example the agent) that changes the file between the save's
   current-content hash check and `os.replace` is overwritten. The window is the duration of one local write.
   Saves within this gateway run one at a time; that does not coordinate with external writers.

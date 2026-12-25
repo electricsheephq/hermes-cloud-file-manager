@@ -275,7 +275,8 @@ Without Desktop, set them under `plugins.entries.hermes-cloud-file-manager.setti
     are hidden and refused.
 - Uploads never overwrite, rename or delete existing files. There is no delete action: it never deletes your files. (Stale temporary
   files and folders with the plugin's reserved `.cfm-…part` and `.cfm-…dir` names are cleaned up once they are
-  more than 24 hours old, the next time an upload, a Drive import or a folder download starts in that folder; at most once an hour per folder.)
+  more than 24 hours old, the next time an upload or a Drive import starts in the folder they are in, or a folder right
+  inside it is downloaded; at most once an hour per folder.)
 - Only Save in the editor overwrites, only the file you opened, and only if it has not changed since you opened
   it. See [SECURITY.md](SECURITY.md) for the accepted race with writers outside this process.
 - Everyone who can use the agent can see its files — the same access the agent itself has. That includes
@@ -290,10 +291,11 @@ Without Desktop, set them under `plugins.entries.hermes-cloud-file-manager.setti
   home except a working folder inside it, as above. Hermes's own checks still apply: for example, it refuses
   credential files.
 - **Downloading a folder** makes a `.zip` in a temporary folder next to that folder, under the plugin's reserved name,
-  so the agent needs to be able to write there. It is saved through the same Hermes download. A file that Hermes would refuse to download by itself stays out of the `.zip`, links
-  are never followed, and Cloud Files tells you when something was left out. The temporary `.zip` is removed when packing
-  fails or is cancelled, about two minutes after the save, and after 30 minutes at the latest. If the gateway stops in
-  between, or the folder around it is moved, the cleanup of stale temporary files described above removes it.
+  so the agent needs to be able to write there. It is saved through the same Hermes download. A file that Hermes would
+  refuse to download by itself stays out of the `.zip`, links are never followed, and Cloud Files tells you when something
+  was left out. The temporary `.zip` is removed when packing fails or is cancelled, about two minutes after the save, and
+  otherwise after 30 minutes. If that isn't possible, because the gateway stopped, the surrounding folder was moved or the
+  file system refused, it stays, hidden in Cloud Files, until the cleanup of stale temporary files described above.
 
 Found a security problem? See [SECURITY.md](SECURITY.md).
 

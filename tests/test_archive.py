@@ -415,6 +415,20 @@ def test_an_archive_goes_away_by_itself(api, client, fs, allow, monkeypatch, sav
     assert temps(root) == [] and api._ARCHIVES == {}
 
 
+def test_a_cancel_in_the_moment_packing_ends_removes_the_zip(api, client, fs, allow, monkeypatch):
+    tree(fs[0], {"docs/a.txt": b"a"})
+    later = api._archive_later
+
+    def cancelled_just_before(archive_id, seconds):
+        assert post(client, "archive/discard", archive_id=ID)["ok"]
+        later(archive_id, seconds)
+    monkeypatch.setattr(api, "_archive_later", cancelled_just_before)
+    error(pack(client), "archive_cancelled")
+    assert temps(fs[0]) == [] and api._ARCHIVES == {}
+    monkeypatch.setattr(api, "_archive_later", later)
+    assert pack(client)["ok"]
+
+
 def test_a_used_id_is_refused_and_the_first_archive_stays(client, fs, allow):
     tree(fs[0], {"docs/a.txt": b"a"})
     body = pack(client)
