@@ -37,7 +37,7 @@ from fastapi import APIRouter, Query
 from pydantic import BaseModel, Field, StrictInt
 
 PLUGIN_NAME = "hermes-cloud-file-manager"
-VERSION = "0.9.0"
+VERSION = "0.9.1"
 
 router = APIRouter()
 
