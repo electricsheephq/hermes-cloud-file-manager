@@ -4,7 +4,7 @@ All notable changes to this plugin are recorded here. Versions follow semantic v
 
 ## [0.9.1] - 2026-12-26
 
-The agent's gateway needs this version and one restart; the Desktop half is unchanged.
+The agent's gateway needs this version and one restart. In the Desktop half only the version number changes.
 
 ### Fixed
 - **Downloading a folder with thousands of files is fast again on a machine with many Hermes profiles.** Packing 20,000 small
