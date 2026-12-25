@@ -95,7 +95,7 @@ ARCHIVE_KEEP_SECONDS = 1800  # an archive nobody fetched or discarded (the windo
 ARCHIVE_SAVED_SECONDS = 120  # a browser reports a save when the transfer starts, so the file stays a little longer
 _ARCHIVE_FLAGS = getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
 _ARCHIVE_SLOT = Lock()  # one at a time per gateway: each may need ARCHIVE_MAX_BYTES of disk
-_ARCHIVES: dict = {}  # archive_id -> {"stop": Event, "temp": Path, "timer": Timer | None}
+_ARCHIVES: dict = {}  # archive_id -> {"stop": Event, "temp": Path | None, "timer": Timer | None}
 _ARCHIVES_LOCK = Lock()
 _SAVE_LOCK = Lock()  # one save at a time per gateway: saves are rare and short, and no alias or new inode can slip past
 
@@ -1196,8 +1196,8 @@ def _open_folder(base, parts):
     try:
         for part in parts:
             deeper = os.open(part, os.O_RDONLY | os.O_DIRECTORY | _ARCHIVE_FLAGS, dir_fd=fd)
-            os.close(fd)
-            fd = deeper
+            fd, done = deeper, fd  # the new one first: a failing close must not be repeated on a reused number
+            os.close(done)
         return fd
     except BaseException:
         os.close(fd)
@@ -1208,28 +1208,36 @@ def _same(a, b):
     return (a.st_dev, a.st_ino) == (b.st_dev, b.st_ino)
 
 
+def _zip_unsafe(name):
+    """A backslash, a control character or a leading drive letter can point elsewhere when the zip is unpacked on
+    Windows. Other colons are fine: macOS stores a Finder name like Q3/Q4 with one."""
+    return (not _encodable(name) or "\\" in name or any(ord(c) < 32 or ord(c) == 127 for c in name)
+            or re.match(r"[A-Za-z]:", name) is not None)
+
+
 def _archive_scan(root, folder, base, check, stop):
     """What the archive will hold, decided before anything is written: ``(folders, files, left_out, total)``.
     ``files`` maps a folder's parts to ``[(name, stat)]``; the write takes only those very files."""
     folders, files, total, seen = [], {}, 0, 0
     left_out = {"refused": 0, "links": 0, "unreadable": 0}
+    home = _identity(root.path) if _home_root(root) else None
     queue = deque([()])
     while queue:
         stop()
         parts = queue.popleft()
         here = folder.joinpath(*parts)
         try:
-            _resolve(root, _rel(root, here), for_write=False)  # the same guards as opening it in the list
             fd = _open_folder(base, parts)
-        except GuardError:
-            left_out["refused"] += 1
-            continue
         except OSError:
             left_out["unreadable"] += 1
             continue
         try:
-            if not _same(os.fstat(fd), os.stat(here)):  # the guards saw another folder than the open one
+            # Opened first, then guarded like a folder opened in the list, then compared: the guards saw this very folder.
+            _resolve(root, _rel(root, here), for_write=False)
+            opened = os.fstat(fd)
+            if not _same(opened, os.stat(here)):
                 raise FileNotFoundError(errno.ENOENT, "The folder changed.")
+            at_home = home is not None and (opened.st_dev, opened.st_ino) == home
             with os.scandir(fd) as scan:
                 folders.append(parts)
                 for item in scan:
@@ -1241,8 +1249,10 @@ def _archive_scan(root, folder, base, check, stop):
                     if seen > ARCHIVE_MAX_ITEMS:
                         raise GuardError("archive_too_many", "The folder has too many items to download at once.",
                                          max_items=ARCHIVE_MAX_ITEMS)
-                    # A backslash or control character in a name can point elsewhere when the zip is unpacked on Windows.
-                    if not _encodable(name) or "\\" in name or any(ord(c) < 32 or ord(c) == 127 for c in name):
+                    if at_home and name.startswith("."):  # hidden in the list too, also under a second mount of the home
+                        left_out["refused"] += 1
+                        continue
+                    if _zip_unsafe(name):
                         left_out["unreadable"] += 1
                         continue
                     try:
@@ -1265,6 +1275,10 @@ def _archive_scan(root, folder, base, check, stop):
                         total += info.st_size
                         if total > ARCHIVE_MAX_BYTES:
                             _archive_too_large()
+        except GuardError as exc:
+            if exc.code.startswith("archive_"):  # a limit or a cancel ends the whole pack
+                raise
+            left_out["refused"] += 1
         except OSError:
             left_out["unreadable"] += 1
         finally:
@@ -1345,6 +1359,8 @@ def _archive_drop(archive_id):
         return
     if job["timer"] is not None:
         job["timer"].cancel()
+    if job["temp"] is None:  # nothing written yet
+        return
     try:
         os.unlink(job["temp"])
     except OSError:  # already gone; anything else is left to the sweep of stale temporary files
@@ -1375,7 +1391,7 @@ def archive_folder(body: Archive):
     if check is None:
         raise GuardError("archive_unsupported", "This agent can't download folders.")
     folder = _resolve(root, body.path, for_write=True)  # for_write: a folder that is itself a link is refused
-    if folder == root.path or "\\" in folder.name:
+    if folder == root.path or _zip_unsafe(folder.name):
         raise GuardError("bad_path", "Select one folder inside the shown folder.")
     if not folder.is_dir():
         raise GuardError("not_a_dir", "The selected path is not a directory.")
@@ -1395,7 +1411,7 @@ def archive_folder(body: Archive):
     with _ARCHIVES_LOCK:
         known = body.archive_id in _ARCHIVES
         if not known:
-            _ARCHIVES[body.archive_id] = {"stop": stopped, "temp": temp, "timer": None}
+            _ARCHIVES[body.archive_id] = {"stop": stopped, "temp": None, "timer": None}
     if known:  # before the try: its cleanup would remove the earlier archive
         _ARCHIVE_SLOT.release()
         raise GuardError("bad_archive_id", "The download identifier is already in use.")
@@ -1409,8 +1425,17 @@ def archive_folder(body: Archive):
             raise GuardError("archive_empty", "Nothing in this folder can be downloaded.", left_out=plan[2])
         if shutil.disk_usage(folder.parent).free < plan[3] + ARCHIVE_SPARE_BYTES:
             raise GuardError(*_NO_SPACE)
-        _sweep(folder.parent)
-        out = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _ARCHIVE_FLAGS, 0o600)
+        # The scan may have taken minutes: hold the parent folder and check it again before writing beside the folder.
+        parent = os.open(folder.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            if not _same(os.fstat(parent), os.stat(_resolve(root, _rel(root, folder.parent), for_write=False))):
+                raise GuardError("changed", "The folder changed while packing.")
+            _sweep(folder.parent)
+            out = os.open(temp.name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _ARCHIVE_FLAGS, 0o600, dir_fd=parent)
+        finally:
+            os.close(parent)
+        with _ARCHIVES_LOCK:
+            _ARCHIVES[body.archive_id]["temp"] = temp  # from here on it is ours to remove
         with os.fdopen(out, "wb") as handle:
             count = _archive_write(handle, folder, base, plan, check, stop)
         stop()

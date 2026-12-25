@@ -293,7 +293,7 @@ Without Desktop, set them under `plugins.entries.hermes-cloud-file-manager.setti
   through the same Hermes download. A file that Hermes would refuse to download by itself stays out of the `.zip`, links
   are never followed, and Cloud Files tells you when something was left out. The temporary `.zip` is removed when packing
   fails or is cancelled, about two minutes after the save, and after 30 minutes at the latest. If the gateway stops in
-  between, the cleanup of stale temporary files described above removes it.
+  between, or the folder around it is moved, the cleanup of stale temporary files described above removes it.
 
 Found a security problem? See [SECURITY.md](SECURITY.md).
 

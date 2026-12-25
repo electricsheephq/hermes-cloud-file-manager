@@ -272,6 +272,67 @@ def test_discard_removes_a_finished_archive_and_unknown_ids_do_nothing(api, clie
     assert post(client, "archive/discard", archive_id=ID) == {"ok": True}
 
 
+def test_a_failed_request_never_removes_a_file_it_did_not_create(api, client, fs, allow, monkeypatch):
+    root, _ = fs
+    tree(root, {"docs/a.txt": b"a"})
+    upload = post(client, "uploads/start", root="r0", path="new.bin", size=3)["upload_id"]
+    error(pack(client, archive_id=upload), "io_error")
+    monkeypatch.setattr(api, "ARCHIVE_MAX_ITEMS", 0)
+    error(pack(client, archive_id=upload), "archive_too_many")
+    assert [p.name for p in temps(root)] == [f".cfm-{upload}.part"]
+
+
+def test_the_parent_swapped_during_the_scan_gets_no_file(api, client, fs, allow, monkeypatch, tmp_path):
+    root, _ = fs
+    outside = tmp_path / "outside"
+    tree(outside, {"docs/x": b"x"})
+    tree(root, {"box/docs/a.txt": b"a"})
+    scan = api._archive_scan
+
+    def swapped(*args):
+        plan = scan(*args)
+        (root / "box").rename(root / "kept")
+        (root / "box").symlink_to(outside)
+        return plan
+    monkeypatch.setattr(api, "_archive_scan", swapped)
+    error(pack(client, "box/docs"), "outside_root")
+    assert temps(root) == [] and temps(outside) == []
+
+
+def test_a_protected_folder_moved_in_while_opening_stays_out(api, client, fs, allow, monkeypatch):
+    root, _ = fs
+    tree(root, {"docs/a.txt": b"a", "docs/sub/b.txt": b"b", "home/notes.txt": b"private"})
+    monkeypatch.setattr(api, "_hermes_homes", lambda: {root / "home"})
+    opened = api._open_folder
+
+    def moved(base, parts):
+        if parts == ("sub",) and (root / "home").exists():
+            (root / "docs/sub").rename(root / "old")
+            (root / "home").rename(root / "docs/sub")
+        return opened(base, parts)
+    monkeypatch.setattr(api, "_open_folder", moved)
+    body = pack(client)
+    assert names(body) == ["docs/", "docs/a.txt"] and body["left_out"]["refused"] == 1
+
+
+def test_hidden_files_of_the_home_stay_out_under_a_second_mount(api, client, fs, allow, monkeypatch):
+    root, _ = fs
+    tree(root, {"docs/mnt/.history": b"private", "docs/mnt/a.txt": b"a", "docs/.keep": b"k"})
+    monkeypatch.setattr(api, "_home_root", lambda r: True)
+    identity = api._identity
+    monkeypatch.setattr(api, "_identity", lambda p: identity(root / "docs/mnt" if p == root else p))
+    body = pack(client)
+    assert names(body) == ["docs/", "docs/.keep", "docs/mnt/", "docs/mnt/a.txt"]
+    assert body["left_out"]["refused"] == 1
+
+
+@pytest.mark.parametrize("name", ["C:", "c:x", "a\nb", "a\\b"])
+def test_a_folder_name_unsafe_in_a_zip_is_refused(client, fs, allow, name):
+    tree(fs[0], {f"{name}/a.txt": b"a", "Q3:Q4/a.txt": b"a"})
+    error(pack(client, name), "bad_path")
+    assert names(pack(client, "Q3:Q4", OTHER)) == ["Q3:Q4/", "Q3:Q4/a.txt"]
+
+
 @pytest.mark.parametrize("saved", [True, False])
 def test_an_archive_goes_away_by_itself(api, client, fs, allow, monkeypatch, saved):
     root, _ = fs

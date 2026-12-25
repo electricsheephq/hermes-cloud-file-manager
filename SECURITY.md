@@ -56,7 +56,8 @@ Please include the plugin version, your Hermes and Hermes Desktop versions, how 
   - the Hermes home stays out, as everywhere else;
   - like a single download, and unlike previews and the editor, it includes files with more than one hard link;
   - nothing is written before the whole folder has been checked against the limits (1 GB, 20,000 items, free disk space).
-    The `.zip` is removed on failure or cancel, about two minutes after the save, and after 30 minutes at the latest.
+    The `.zip` is removed on failure or cancel, about two minutes after the save, and otherwise after 30 minutes. Only
+    a gateway that stops in between, or a parent folder that is moved, leaves it for the 24-hour cleanup above.
 - Accepted race: a writer outside this process (for example the agent) that changes the file between the save's
   current-content hash check and `os.replace` is overwritten. The window is the duration of one local write.
   Saves within this gateway run one at a time; that does not coordinate with external writers.
